@@ -1,0 +1,1156 @@
+// SPDX-License-Identifier: MIT
+#include "MarketWebPanel.hpp"
+#include "MarketSemVer.hpp"
+#include "MarketUtils.hpp"
+
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <cstring>
+
+namespace GakuMarket::WebPanel {
+namespace {
+
+using json = nlohmann::json;
+
+std::string MakeOk(uint64_t id, const std::string& resultJson) {
+    return "{\"v\":1,\"type\":\"response\",\"id\":" + std::to_string(id) +
+           ",\"ok\":true,\"result\":" + resultJson + "}";
+}
+
+std::string MakeError(uint64_t id, const std::string& code, const std::string& message,
+    const std::string& details = "") {
+    json err;
+    err["code"] = code;
+    err["message"] = message;
+    if (!details.empty()) err["details"] = details;
+    json env;
+    env["v"] = 1;
+    env["type"] = "response";
+    env["id"] = id;
+    env["ok"] = false;
+    env["error"] = std::move(err);
+    return env.dump();
+}
+
+json SerializeRelease(const ReleaseAssetInfo& r) {
+    return {
+        {"version", r.version},
+        {"prerelease", r.prerelease},
+        {"publishedAtUtc", r.publishedAtUtc},
+        {"downloadUrl", r.downloadUrl},
+        {"assetName", r.assetName},
+        {"sha256", r.sha256},
+        {"hasSignature", !r.signatureUrl.empty() && !r.checksumUrl.empty()},
+        {"releaseNotes", r.releaseNotes},
+        {"sizeBytes", r.sizeBytes}
+    };
+}
+
+json SerializeCatalogEntry(const CatalogEntry& e, bool includeDocs) {
+    json j;
+    j["id"] = e.manifest.id;
+    j["kind"] = e.manifest.kind;
+    j["systemPlugin"] = e.manifest.systemPlugin;
+    j["name"] = e.manifest.name;
+    j["localizedNames"] = e.manifest.localizedNames;
+    j["summary"] = e.manifest.summary;
+    j["localizedSummaries"] = e.manifest.localizedSummaries;
+    j["authors"] = e.manifest.authors;
+    j["license"] = e.manifest.license;
+    j["categories"] = e.manifest.categories;
+    j["tags"] = e.manifest.tags;
+    j["repositoryUrl"] = e.manifest.repositoryUrl;
+    j["issuesUrl"] = e.manifest.issuesUrl;
+    j["homepageUrl"] = e.manifest.homepageUrl;
+    j["minLoaderVersion"] = e.manifest.minLoaderVersion;
+    j["entryDll"] = e.manifest.install.entryDll;
+    j["auxiliaryDlls"] = e.manifest.install.auxiliaryDlls;
+
+    json deps = json::array();
+    for (const auto& d : e.manifest.dependencies) {
+        deps.push_back({{"id", d.id}, {"versionRange", d.versionRange}, {"kind", d.kind}});
+    }
+    j["dependencies"] = std::move(deps);
+
+    json confs = json::array();
+    for (const auto& c : e.manifest.conflicts) {
+        confs.push_back({{"id", c.id}, {"versionRange", c.versionRange}, {"reason", c.reason}});
+    }
+    j["conflicts"] = std::move(confs);
+
+    j["primaryTier"] = TrustTierToString(e.primaryTier);
+    j["primaryFeedId"] = e.primaryFeedId;
+    j["primarySourceUrl"] = e.primarySourceUrl;
+    j["hasRelease"] = e.hasRelease;
+    j["unreviewed"] = e.unreviewed;
+
+    j["withdrawn"] = {
+        {"withdrawn", e.withdrawn.withdrawn},
+        {"reason", e.withdrawn.reason},
+        {"replacementId", e.withdrawn.replacementId},
+        {"severity", e.withdrawn.severity}
+    };
+
+    json sourcesArr = json::array();
+    for (const auto& s : e.allSources) {
+        json sRels = json::array();
+        for (const auto& r : s.releases) sRels.push_back(SerializeRelease(r));
+        sourcesArr.push_back({
+            {"tier", TrustTierToString(s.tier)},
+            {"feedId", s.feedId},
+            {"feedName", s.feedName},
+            {"sourceUrl", s.sourceUrl},
+            {"repoFullName", s.repoFullName},
+            {"hasRelease", s.hasRelease},
+            {"releases", std::move(sRels)}
+        });
+    }
+    j["allSources"] = std::move(sourcesArr);
+
+    json rels = json::array();
+    for (const auto& r : e.releases) rels.push_back(SerializeRelease(r));
+    j["releases"] = std::move(rels);
+
+    if (includeDocs) {
+        j["readmeByLang"] = e.readmeByLang;
+        j["changelog"] = e.changelog;
+    }
+    return j;
+}
+
+json SerializeReceipt(const InstallReceipt& r) {
+    return {
+        {"schema", r.schema},
+        {"packageId", r.packageId},
+        {"kind", r.kind},
+        {"version", r.version},
+        {"originTier", TrustTierToString(r.originTier)},
+        {"originFeedId", r.originFeedId},
+        {"originUrl", r.originUrl},
+        {"channel", ChannelToString(r.channel)},
+        {"pinnedVersion", r.pinnedVersion},
+        {"installedAtUtc", r.installedAtUtc},
+        {"sha256", r.sha256},
+        {"entryDll", r.entryDll},
+        {"auxiliaryDlls", r.auxiliaryDlls},
+        {"ownedFiles", r.ownedFiles},
+        {"autoStaged", r.autoStaged}
+    };
+}
+
+json SerializePlan(const InstallPlan& p) {
+    json steps = json::array();
+    for (const auto& s : p.steps) {
+        steps.push_back({
+            {"packageId", s.packageId},
+            {"name", s.name},
+            {"kind", s.kind},
+            {"targetVersion", s.targetVersion},
+            {"tier", TrustTierToString(s.tier)},
+            {"feedId", s.feedId},
+            {"isDependency", s.isDependency},
+            {"isUpdate", s.isUpdate},
+            {"requiresSignature", s.requiresSignature},
+            {"requiresCoreUpdater", s.requiresCoreUpdater}
+        });
+    }
+    return {
+        {"allowed", p.allowed},
+        {"blockReason", p.blockReason},
+        {"originPin", {
+            {"pinned", p.originPin.pinned},
+            {"originMatches", p.originPin.originMatches},
+            {"pinnedTier", TrustTierToString(p.originPin.pinnedTier)},
+            {"pinnedFeedId", p.originPin.pinnedFeedId},
+            {"pinnedOriginUrl", p.originPin.pinnedOriginUrl},
+            {"candidateTier", TrustTierToString(p.originPin.candidateTier)},
+            {"candidateFeedId", p.originPin.candidateFeedId},
+            {"candidateOriginUrl", p.originPin.candidateOriginUrl},
+            {"requiresUserConfirmation", p.originPin.requiresUserConfirmation},
+            {"message", p.originPin.message}
+        }},
+        {"steps", std::move(steps)},
+        {"optionalRecommendations", p.optionalRecommendations},
+        {"warnings", p.warnings},
+        {"conflicts", p.conflicts},
+        {"fileOwnershipConflicts", p.fileOwnershipConflicts}
+    };
+}
+
+} // namespace
+
+Bridge::Bridge(Network::IHttpTransport& transport, HostHooks hooks, bool syncWorkerForTest)
+    : transport_(transport), hooks_(std::move(hooks)), syncWorkerForTest_(syncWorkerForTest) {
+    sessionId_ = NextSessionId();
+
+    std::lock_guard<std::mutex> lock(stateMutex_);
+    Catalog::LoadConfig(hooks_.dataRoot, config_);
+    receipts_ = Catalog::LoadAllReceipts(hooks_.dataRoot);
+    autoStageHistory_ = Catalog::LoadAutoStageHistory(hooks_.dataRoot);
+    auto seeds = Catalog::BuildOfficialSeedItems();
+    catalog_ = Catalog::MergeCatalogSources(seeds, {});
+
+    if (!syncWorkerForTest_) {
+        StartWorkerIfNeeded();
+    }
+}
+
+Bridge::~Bridge() {
+    StopWorker();
+}
+
+uint64_t Bridge::NextSessionId() {
+    static std::atomic<uint64_t> counter{0};
+    return ++counter;
+}
+
+void Bridge::StartWorkerIfNeeded() {
+    std::lock_guard<std::mutex> lock(workerMutex_);
+    if (!workerThread_.joinable()) {
+        workerStop_ = false;
+        workerThread_ = std::thread([this]() { WorkerLoop(); });
+    }
+}
+
+void Bridge::StopWorker() {
+    {
+        std::lock_guard<std::mutex> lock(workerMutex_);
+        workerStop_ = true;
+    }
+    workerCv_.notify_all();
+    if (workerThread_.joinable()) {
+        workerThread_.join();
+    }
+}
+
+void Bridge::WorkerLoop() {
+    for (;;) {
+        std::function<void()> task;
+        {
+            std::unique_lock<std::mutex> lock(workerMutex_);
+            workerCv_.wait(lock, [this]() { return workerStop_ || !workerQueue_.empty(); });
+            if (workerStop_ && workerQueue_.empty()) break;
+            task = std::move(workerQueue_.front());
+            workerQueue_.pop_front();
+        }
+        if (task) task();
+    }
+}
+
+void Bridge::EnqueueJob(
+    const std::string& jobId,
+    const std::string& kind,
+    std::function<void(std::string& outMsg, bool& outOk)> fn) {
+    auto runner = [this, jobId, kind, fn = std::move(fn)]() {
+        {
+            std::lock_guard<std::mutex> lock(stateMutex_);
+            busy_ = true;
+            activeJobKind_ = kind;
+        }
+        stateDirty_.store(true, std::memory_order_release);
+
+        std::string msg;
+        bool ok = false;
+        try {
+            fn(msg, ok);
+        } catch (const std::exception& e) {
+            ok = false;
+            msg = e.what();
+        } catch (...) {
+            ok = false;
+            msg = "Unhandled background job exception";
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(stateMutex_);
+            busy_ = false;
+            activeJobKind_.clear();
+            pendingNotices_.push_back({jobId, kind, ok, msg});
+        }
+        stateDirty_.store(true, std::memory_order_release);
+    };
+
+    if (syncWorkerForTest_) {
+        runner();
+        Tick();
+        return;
+    }
+
+    StartWorkerIfNeeded();
+    {
+        std::lock_guard<std::mutex> lock(workerMutex_);
+        workerQueue_.push_back(std::move(runner));
+    }
+    workerCv_.notify_one();
+}
+
+GakuStatus Bridge::GetAssets(GakuWebPanelAssetsV1* output) {
+    if (!output) return GAKU_E_INVALID_ARGUMENT;
+    if (closed_.load(std::memory_order_acquire)) return GAKU_E_SHUTTING_DOWN;
+    if (!hooks_.assetsDir) return GAKU_E_UNAVAILABLE;
+    const std::wstring dir = hooks_.assetsDir();
+    if (dir.empty()) return GAKU_E_UNAVAILABLE;
+    assetsDirCache_ = dir;
+    output->abiVersion = GAKU_WEB_PANEL_VERSION;
+    output->structSize = sizeof(GakuWebPanelAssetsV1);
+    output->assetsDir = assetsDirCache_.c_str();
+    output->entryPath = L"index.html";
+    output->virtualHost = L"gakumarket.invalid";
+    return GAKU_OK;
+}
+
+void Bridge::OnShow() {
+    visible_ = true;
+    baselinePending_ = true;
+}
+
+void Bridge::OnHide() {
+    visible_ = false;
+}
+
+void Bridge::SetEventSink(GakuWebPanelEventSink sink, void* userData) {
+    std::lock_guard<std::mutex> lock(sinkMutex_);
+    sink_ = sink;
+    sinkUserData_ = userData;
+    if (sink) baselinePending_ = true;
+}
+
+GakuStatus Bridge::HandleMessage(
+    const char* requestJson,
+    uint32_t responseCapacity,
+    char* responseJson,
+    uint32_t* requiredBytes) {
+    if (!requestJson) return GAKU_E_INVALID_ARGUMENT;
+    std::string response;
+    try {
+        response = DispatchRequest(requestJson);
+    } catch (...) {
+        response = MakeError(0, "internal", "Unhandled bridge exception");
+    }
+    const uint64_t needed = static_cast<uint64_t>(response.size()) + 1ull;
+    if (needed > 0xFFFFFFFFull) return GAKU_E_LIMIT;
+    if (requiredBytes) *requiredBytes = static_cast<uint32_t>(needed);
+    if (!responseJson || responseCapacity < needed) return GAKU_E_SIZE;
+    std::memcpy(responseJson, response.c_str(), static_cast<size_t>(needed));
+    return GAKU_OK;
+}
+
+void Bridge::OnUiTick() {
+    if (closed_.load(std::memory_order_acquire)) return;
+    try {
+        Tick();
+    } catch (...) {}
+}
+
+void Bridge::OnShutdown() {
+    if (closed_.load(std::memory_order_acquire)) return;
+    Emit("bridge.closed", "{\"reason\":\"service-shutdown\"}");
+    visible_ = false;
+    textInputActive_.store(false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(sinkMutex_);
+        sink_ = nullptr;
+        sinkUserData_ = nullptr;
+        sessionId_ = NextSessionId();
+        seq_ = 0;
+    }
+    baselinePending_ = true;
+    lastStateJson_.clear();
+    lastAppearanceJson_.clear();
+}
+
+void Bridge::Invalidate() {
+    closed_.store(true, std::memory_order_release);
+    textInputActive_.store(false, std::memory_order_release);
+    StopWorker();
+    std::lock_guard<std::mutex> lock(sinkMutex_);
+    sink_ = nullptr;
+    sinkUserData_ = nullptr;
+}
+
+std::string Bridge::HandleMessageForTest(const std::string& requestJson) {
+    return DispatchRequest(requestJson.c_str());
+}
+
+void Bridge::Emit(const std::string& name, const std::string& payloadJson) {
+    std::lock_guard<std::mutex> lock(sinkMutex_);
+    if (!sink_ || closed_.load(std::memory_order_acquire)) return;
+    const std::string evt = "{\"v\":1,\"type\":\"event\",\"name\":" + json(name).dump() +
+        ",\"payload\":" + payloadJson +
+        ",\"seq\":" + std::to_string(++seq_) +
+        ",\"sid\":" + std::to_string(sessionId_) + "}";
+    sink_(sinkUserData_, evt.c_str());
+}
+
+std::string Bridge::BuildAppearanceJson() const {
+    AppearanceInfo info;
+    if (hooks_.appearance) info = hooks_.appearance();
+    return json({{"theme", info.theme}, {"uiScale", info.uiScale}}).dump();
+}
+
+void Bridge::RefreshHostBannerLocked() {
+    if (!hooks_.setPendingUpdateBanner) return;
+    const auto staged = Staging::ReadPendingQueue(hooks_.localRoot);
+    bool requiresCore = false;
+    std::string summary;
+    for (const auto& op : staged) {
+        if (op.requiresCoreUpdater || op.kind == "loader") requiresCore = true;
+        if (!summary.empty()) summary += ", ";
+        summary += op.packageId + "@" + (op.targetVersion.empty() ? op.action : op.targetVersion);
+    }
+    hooks_.setPendingUpdateBanner(static_cast<uint32_t>(staged.size()), requiresCore, summary);
+    if (hooks_.armUpdaterOnExit && requiresCore) {
+        hooks_.armUpdaterOnExit(true);
+    }
+}
+
+std::string Bridge::BuildSnapshotJson() {
+    HostBuildSnapshot hostInfo;
+    if (hooks_.getHostBuildInfo) hostInfo = hooks_.getHostBuildInfo();
+
+    std::vector<LocalPluginInfo> localPlugins;
+    if (hooks_.getLocalPlugins) localPlugins = hooks_.getLocalPlugins();
+
+    std::lock_guard<std::mutex> lock(stateMutex_);
+    receipts_ = Catalog::LoadAllReceipts(hooks_.dataRoot);
+    autoStageHistory_ = Catalog::LoadAutoStageHistory(hooks_.dataRoot);
+    const auto stagedOps = Staging::ReadPendingQueue(hooks_.localRoot);
+    const auto lastApply = Staging::ReadLastApplyResult(hooks_.localRoot);
+
+    json catArr = json::array();
+    for (const auto& e : catalog_) {
+        catArr.push_back(SerializeCatalogEntry(e, false));
+    }
+
+    json receiptsObj = json::object();
+    for (const auto& [id, r] : receipts_) {
+        receiptsObj[id] = SerializeReceipt(r);
+    }
+
+    json localArr = json::array();
+    for (const auto& lp : localPlugins) {
+        json lpObj = {
+            {"dllFilename", lp.dllFilename},
+            {"pluginId", lp.pluginId},
+            {"name", lp.name},
+            {"version", lp.version},
+            {"subVersion", lp.subVersion},
+            {"loadState", lp.loadState},
+            {"configuredEnabled", lp.configuredEnabled},
+            {"isSystemPlugin", lp.isSystemPlugin},
+            {"isAuxiliary", lp.isAuxiliary},
+            {"hasWebPanel", lp.hasWebPanel},
+            {"hasImGuiPanel", lp.hasImGuiPanel},
+            {"statusReason", lp.statusReason}
+        };
+        if (auto rit = receipts_.find(lp.pluginId); rit != receipts_.end()) {
+            lpObj["receipt"] = SerializeReceipt(rit->second);
+        } else if (lp.receipt.has_value()) {
+            lpObj["receipt"] = SerializeReceipt(*lp.receipt);
+        }
+        localArr.push_back(std::move(lpObj));
+    }
+
+    json stagedArr = json::array();
+    for (const auto& s : stagedOps) {
+        stagedArr.push_back({
+            {"txId", s.txId},
+            {"packageId", s.packageId},
+            {"kind", s.kind},
+            {"action", s.action},
+            {"targetVersion", s.targetVersion},
+            {"requiresCoreUpdater", s.requiresCoreUpdater},
+            {"verifyOfficialSignature", s.verifyOfficialSignature},
+            {"fileCount", s.fileCount}
+        });
+    }
+
+    json feedsArr = json::array();
+    for (const auto& f : config_.customFeeds) {
+        feedsArr.push_back({
+            {"id", f.id},
+            {"name", f.name},
+            {"url", f.url},
+            {"enabled", f.enabled},
+            {"expectedSha256", f.expectedSha256},
+            {"lastFetchedUtc", f.lastFetchedUtc},
+            {"lastError", f.lastError}
+        });
+    }
+
+    json prefsObj = json::object();
+    for (const auto& [k, p] : config_.packagePrefs) {
+        prefsObj[k] = {
+            {"channel", ChannelToString(p.channel)},
+            {"pinnedVersion", p.pinnedVersion},
+            {"autoStageOptOut", p.autoStageOptOut}
+        };
+    }
+
+    json histArr = json::array();
+    for (const auto& h : autoStageHistory_) {
+        histArr.push_back({
+            {"txId", h.txId},
+            {"packageId", h.packageId},
+            {"fromVersion", h.fromVersion},
+            {"toVersion", h.toVersion},
+            {"timestampUtc", h.timestampUtc},
+            {"status", h.status},
+            {"detail", h.detail}
+        });
+    }
+
+    json doc;
+    doc["host"] = {
+        {"loaderVersion", hostInfo.loaderVersion},
+        {"pluginAbiVersion", hostInfo.pluginAbiVersion},
+        {"updaterPresent", hostInfo.updaterPresent},
+        {"pendingUpdateCount", hostInfo.pendingUpdateCount},
+        {"updaterArmedOnExit", hostInfo.updaterArmedOnExit},
+        {"gameRoot", hostInfo.gameRoot},
+        {"localRoot", hostInfo.localRoot},
+        {"pluginsRoot", hostInfo.pluginsRoot},
+        {"stagingRoot", hostInfo.stagingRoot},
+        {"updaterPath", hostInfo.updaterPath}
+    };
+    doc["settings"] = {
+        {"language", config_.language},
+        {"proxyMode", ProxyModeToString(config_.proxyMode)},
+        {"proxyHost", config_.proxyHost},
+        {"proxyPort", config_.proxyPort},
+        {"chinaMirrorEnabled", config_.chinaMirrorEnabled},
+        {"mirrorPrefix", config_.mirrorPrefix},
+        {"hasGithubPat", !config_.githubPat.empty()},
+        {"autoStageOfficial", config_.autoStageOfficial},
+        {"includeGithubDiscovered", config_.includeGithubDiscovered},
+        {"defaultChannel", ChannelToString(config_.defaultChannel)},
+        {"snapshotMaxAgeHours", config_.snapshotMaxAgeHours}
+    };
+    doc["customFeeds"] = std::move(feedsArr);
+    doc["packagePrefs"] = std::move(prefsObj);
+    doc["catalog"] = std::move(catArr);
+    doc["receipts"] = std::move(receiptsObj);
+    doc["localPlugins"] = std::move(localArr);
+    doc["stagedOperations"] = std::move(stagedArr);
+    doc["autoStageHistory"] = std::move(histArr);
+    doc["lastApplyResult"] = {
+        {"present", lastApply.present},
+        {"timestampUtc", lastApply.timestampUtc},
+        {"mode", lastApply.mode},
+        {"appliedCount", lastApply.appliedCount},
+        {"failedCount", lastApply.failedCount},
+        {"deferredCount", lastApply.deferredCount}
+    };
+    doc["discovery"] = {
+        {"snapshotGeneratedAtUtc", snapshotGeneratedAtUtc_},
+        {"snapshotStale", snapshotStale_},
+        {"usedLiveGithubScan", usedLiveGithubScan_},
+        {"warnings", catalogWarnings_}
+    };
+    doc["busy"] = {
+        {"active", busy_},
+        {"jobKind", activeJobKind_}
+    };
+    doc["appearance"] = json::parse(BuildAppearanceJson());
+    return doc.dump();
+}
+
+std::string Bridge::DispatchRequest(const char* requestJson) {
+    json root;
+    try {
+        root = json::parse(requestJson);
+    } catch (...) {
+        return MakeError(0, "invalid_params", "Malformed request JSON");
+    }
+    if (!root.is_object()) {
+        return MakeError(0, "invalid_params", "Request must be a JSON object");
+    }
+
+    uint64_t id = 0;
+    if (root.contains("id") && root["id"].is_number_unsigned()) {
+        id = root["id"].get<uint64_t>();
+    }
+    const int v = root.value("v", 0);
+    const std::string type = root.value("type", "");
+    const std::string method = root.value("method", "");
+    if (v != 1 || type != "request" || !root.contains("id") || !root["id"].is_number() || method.empty()) {
+        return MakeError(id, "invalid_params", "Request must carry v=1, type=request, numeric id, and method");
+    }
+    if (closed_.load(std::memory_order_acquire)) {
+        return MakeError(id, "not_allowed", "Bridge is closed");
+    }
+    std::string paramsDump = "{}";
+    if (root.contains("params") && !root["params"].is_null()) {
+        if (!root["params"].is_object()) {
+            return MakeError(id, "invalid_params", "params must be an object");
+        }
+        paramsDump = root["params"].dump();
+    }
+
+    CmdResult res;
+    try {
+        res = Dispatch(method, paramsDump);
+    } catch (const std::exception& e) {
+        res = CmdResult::Err("internal", e.what());
+    } catch (...) {
+        res = CmdResult::Err("internal", "Unhandled method exception");
+    }
+    return res.ok ? MakeOk(id, res.body) : MakeError(id, res.code, res.message, res.details);
+}
+
+CmdResult Bridge::Dispatch(const std::string& method, const std::string& paramsJson) {
+    const json params = json::parse(paramsJson);
+
+    if (method == "bridge.hello") {
+        json caps = json::array();
+        for (const char* m : kSupportedMethods) caps.push_back(m);
+        return CmdResult::Ok(json({
+            {"protocol", 1},
+            {"sessionId", sessionId_},
+            {"pluginVersion", hooks_.pluginVersion},
+            {"capabilities", std::move(caps)}
+        }).dump());
+    }
+    if (method == "bridge.ping") {
+        return CmdResult::Ok("{\"pong\":true}");
+    }
+    if (method == "appearance.get") {
+        return CmdResult::Ok(BuildAppearanceJson());
+    }
+    if (method == "shell.setTextInputActive") {
+        if (!params.contains("active") || !params["active"].is_boolean()) {
+            return CmdResult::Err("invalid_params", "active boolean is required");
+        }
+        textInputActive_.store(params["active"].get<bool>(), std::memory_order_release);
+        return CmdResult::Ok();
+    }
+    if (method == "state.get") {
+        return CmdResult::Ok(BuildSnapshotJson());
+    }
+    if (method == "catalog.refresh") {
+        const bool forceLive = params.value("forceLiveScan", false);
+        const bool forceHttp = params.value("forceHttpRefresh", true);
+        static std::atomic<uint64_t> jobSeq{1};
+        const std::string jobId = "refresh-" + std::to_string(jobSeq.fetch_add(1));
+        EnqueueJob(jobId, "catalog.refresh", [this, forceLive, forceHttp](std::string& outMsg, bool& outOk) {
+            MarketConfig cfgCopy;
+            {
+                std::lock_guard<std::mutex> lock(stateMutex_);
+                cfgCopy = config_;
+            }
+            const auto res = Catalog::RefreshCatalogFromNetwork(
+                transport_, cfgCopy, hooks_.dataRoot, forceLive, forceHttp);
+
+            HostBuildSnapshot hostInfo = hooks_.getHostBuildInfo ? hooks_.getHostBuildInfo() : HostBuildSnapshot{};
+            std::map<std::string, InstallReceipt> receipts = Catalog::LoadAllReceipts(hooks_.dataRoot);
+            const auto autoRes = Staging::RunAutoStageOfficial(
+                transport_, cfgCopy, hooks_.localRoot, hooks_.dataRoot,
+                res.entries, receipts, hostInfo);
+
+            {
+                std::lock_guard<std::mutex> lock(stateMutex_);
+                config_.customFeeds = cfgCopy.customFeeds;
+                catalog_ = res.entries;
+                snapshotGeneratedAtUtc_ = res.snapshotGeneratedAtUtc;
+                snapshotStale_ = res.snapshotStale;
+                usedLiveGithubScan_ = res.usedLiveGithubScan;
+                catalogWarnings_ = res.warnings;
+                for (const auto& e : autoRes.errors) catalogWarnings_.push_back("Auto-stage: " + e);
+                std::string sErr;
+                Catalog::SaveConfig(hooks_.dataRoot, config_, sErr);
+                RefreshHostBannerLocked();
+            }
+            outOk = true;
+            outMsg = "Catalog refreshed (" + std::to_string(res.entries.size()) + " packages)";
+            if (!autoRes.newlyStaged.empty()) {
+                outMsg += ", auto-staged " + std::to_string(autoRes.newlyStaged.size()) + " official update(s)";
+            }
+        });
+        return CmdResult::Ok(json({{"jobId", jobId}, {"started", true}}).dump());
+    }
+    if (method == "catalog.getDetail") {
+        const std::string pkgId = params.value("packageId", "");
+        const std::string lang = params.value("lang", "");
+        if (pkgId.empty()) return CmdResult::Err("invalid_params", "packageId is required");
+
+        CatalogEntry found;
+        bool hasFound = false;
+        MarketConfig cfgCopy;
+        {
+            std::lock_guard<std::mutex> lock(stateMutex_);
+            cfgCopy = config_;
+            for (const auto& e : catalog_) {
+                if (e.manifest.id == pkgId) {
+                    found = e;
+                    hasFound = true;
+                    break;
+                }
+            }
+        }
+        if (!hasFound) return CmdResult::Err("not_found", "Package not found: " + pkgId);
+
+        const std::string useLang = lang.empty() ? cfgCopy.language : lang;
+        if (found.readmeByLang.empty() || found.changelog.empty()) {
+            Catalog::FetchEntryDocs(transport_, cfgCopy, hooks_.dataRoot, found, useLang);
+            std::lock_guard<std::mutex> lock(stateMutex_);
+            for (auto& e : catalog_) {
+                if (e.manifest.id == pkgId) {
+                    e.readmeByLang = found.readmeByLang;
+                    e.changelog = found.changelog;
+                    break;
+                }
+            }
+        }
+        return CmdResult::Ok(SerializeCatalogEntry(found, true).dump());
+    }
+    if (method == "package.planInstall") {
+        const std::string pkgId = params.value("packageId", "");
+        if (pkgId.empty()) return CmdResult::Err("invalid_params", "packageId is required");
+        const std::string reqVer = params.value("version", "");
+        const std::string chStr = params.value("channel", "");
+        std::optional<ReleaseChannel> chOverride;
+        if (!chStr.empty()) chOverride = ChannelFromString(chStr);
+        const bool confirmSwitch = params.value("confirmOriginSwitch", false);
+        const std::string feedId = params.value("feedId", "");
+
+        HostBuildSnapshot hostInfo = hooks_.getHostBuildInfo ? hooks_.getHostBuildInfo() : HostBuildSnapshot{};
+        std::vector<LocalPluginInfo> localPlugins = hooks_.getLocalPlugins ? hooks_.getLocalPlugins() : std::vector<LocalPluginInfo>{};
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        receipts_ = Catalog::LoadAllReceipts(hooks_.dataRoot);
+        const InstallPlan plan = Catalog::ResolveInstallPlan(
+            pkgId, catalog_, receipts_, localPlugins, hostInfo, config_,
+            reqVer, chOverride, confirmSwitch, feedId);
+        return CmdResult::Ok(SerializePlan(plan).dump());
+    }
+    if (method == "package.install") {
+        const std::string pkgId = params.value("packageId", "");
+        if (pkgId.empty()) return CmdResult::Err("invalid_params", "packageId is required");
+        const std::string reqVer = params.value("version", "");
+        const std::string chStr = params.value("channel", "");
+        std::optional<ReleaseChannel> chOverride;
+        if (!chStr.empty()) chOverride = ChannelFromString(chStr);
+        const bool confirmSwitch = params.value("confirmOriginSwitch", false);
+        const std::string feedId = params.value("feedId", "");
+
+        static std::atomic<uint64_t> jobSeq{1};
+        const std::string jobId = "install-" + std::to_string(jobSeq.fetch_add(1));
+        EnqueueJob(jobId, "package.install",
+            [this, pkgId, reqVer, chOverride, confirmSwitch, feedId](std::string& outMsg, bool& outOk) {
+                HostBuildSnapshot hostInfo = hooks_.getHostBuildInfo ? hooks_.getHostBuildInfo() : HostBuildSnapshot{};
+                std::vector<LocalPluginInfo> localPlugins = hooks_.getLocalPlugins ? hooks_.getLocalPlugins() : std::vector<LocalPluginInfo>{};
+                MarketConfig cfgCopy;
+                std::vector<CatalogEntry> catCopy;
+                std::map<std::string, InstallReceipt> recCopy;
+                {
+                    std::lock_guard<std::mutex> lock(stateMutex_);
+                    cfgCopy = config_;
+                    catCopy = catalog_;
+                    recCopy = Catalog::LoadAllReceipts(hooks_.dataRoot);
+                }
+
+                const InstallPlan plan = Catalog::ResolveInstallPlan(
+                    pkgId, catCopy, recCopy, localPlugins, hostInfo, cfgCopy,
+                    reqVer, chOverride, confirmSwitch, feedId);
+                if (!plan.allowed) {
+                    outOk = false;
+                    outMsg = plan.blockReason;
+                    return;
+                }
+
+                size_t stagedCount = 0;
+                for (const auto& step : plan.steps) {
+                    const CatalogEntry* entryPtr = nullptr;
+                    for (const auto& e : catCopy) {
+                        if (e.manifest.id == step.packageId) {
+                            entryPtr = &e;
+                            break;
+                        }
+                    }
+                    if (!entryPtr) {
+                        outOk = false;
+                        outMsg = "Catalog entry disappeared: " + step.packageId;
+                        return;
+                    }
+                    const ProvenanceSource* srcPtr = nullptr;
+                    for (const auto& s : entryPtr->allSources) {
+                        if (s.feedId == step.feedId && s.tier == step.tier) {
+                            srcPtr = &s;
+                            break;
+                        }
+                    }
+                    if (!srcPtr && !entryPtr->allSources.empty()) srcPtr = &entryPtr->allSources.front();
+                    if (!srcPtr) {
+                        outOk = false;
+                        outMsg = "No source found for " + step.packageId;
+                        return;
+                    }
+
+                    std::optional<ReleaseAssetInfo> chosenRel;
+                    for (const auto& r : srcPtr->releases) {
+                        if (r.version == step.targetVersion) {
+                            chosenRel = r;
+                            break;
+                        }
+                    }
+                    if (!chosenRel.has_value()) {
+                        for (const auto& r : entryPtr->releases) {
+                            if (r.version == step.targetVersion) {
+                                chosenRel = r;
+                                break;
+                            }
+                        }
+                    }
+                    if (!chosenRel.has_value()) {
+                        outOk = false;
+                        outMsg = "Release " + step.targetVersion + " not found for " + step.packageId;
+                        return;
+                    }
+
+                    std::optional<InstallReceipt> existingRec;
+                    if (auto rit = recCopy.find(step.packageId); rit != recCopy.end()) {
+                        existingRec = rit->second;
+                    }
+
+                    Staging::StagedOpSummary stagedOp;
+                    std::string stageErr;
+                    if (!Staging::StagePackageInstallOrUpdate(
+                            transport_, cfgCopy, hooks_.localRoot, hooks_.dataRoot,
+                            *entryPtr, *srcPtr, *chosenRel, existingRec, false, stagedOp, stageErr)) {
+                        outOk = false;
+                        outMsg = "Failed staging " + step.packageId + ": " + stageErr;
+                        return;
+                    }
+                    ++stagedCount;
+                }
+
+                {
+                    std::lock_guard<std::mutex> lock(stateMutex_);
+                    RefreshHostBannerLocked();
+                }
+                outOk = true;
+                outMsg = "Staged " + std::to_string(stagedCount) + " package(s) for apply";
+            });
+        return CmdResult::Ok(json({{"jobId", jobId}, {"started", true}}).dump());
+    }
+    if (method == "package.uninstall") {
+        const std::string pkgId = params.value("packageId", "");
+        if (pkgId.empty()) return CmdResult::Err("invalid_params", "packageId is required");
+        const std::string fallbackDll = params.value("dllFilename", "");
+
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        receipts_ = Catalog::LoadAllReceipts(hooks_.dataRoot);
+        std::optional<InstallReceipt> rec;
+        if (auto rit = receipts_.find(pkgId); rit != receipts_.end()) rec = rit->second;
+
+        Staging::StagedOpSummary staged;
+        std::string err;
+        if (!Staging::StagePackageUninstall(hooks_.localRoot, pkgId, rec, fallbackDll, staged, err)) {
+            return CmdResult::Err("failed", err);
+        }
+        RefreshHostBannerLocked();
+        stateDirty_.store(true, std::memory_order_release);
+        return CmdResult::Ok(json({{"txId", staged.txId}, {"packageId", pkgId}}).dump());
+    }
+    if (method == "package.setEnabled") {
+        const std::string dllFilename = params.value("dllFilename", "");
+        if (!params.contains("enabled") || !params["enabled"].is_boolean() || dllFilename.empty()) {
+            return CmdResult::Err("invalid_params", "dllFilename and enabled boolean are required");
+        }
+        const bool enabled = params["enabled"].get<bool>();
+        if (!hooks_.setPluginEnabled) {
+            return CmdResult::Err("unavailable", "Host plugin-management service unavailable");
+        }
+        std::string err;
+        if (!hooks_.setPluginEnabled(dllFilename, enabled, err)) {
+            return CmdResult::Err("failed", err.empty() ? "Failed toggling plugin" : err);
+        }
+        stateDirty_.store(true, std::memory_order_release);
+        return CmdResult::Ok(json({{"dllFilename", dllFilename}, {"enabled", enabled}}).dump());
+    }
+    if (method == "package.setPreferences") {
+        const std::string pkgId = params.value("packageId", "");
+        if (pkgId.empty()) return CmdResult::Err("invalid_params", "packageId is required");
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        auto& pref = config_.packagePrefs[pkgId];
+        if (params.contains("channel") && params["channel"].is_string()) {
+            pref.channel = ChannelFromString(params["channel"].get<std::string>());
+        }
+        if (params.contains("pinnedVersion") && params["pinnedVersion"].is_string()) {
+            pref.pinnedVersion = params["pinnedVersion"].get<std::string>();
+        }
+        if (params.contains("autoStageOptOut") && params["autoStageOptOut"].is_boolean()) {
+            pref.autoStageOptOut = params["autoStageOptOut"].get<bool>();
+        }
+        std::string err;
+        if (!Catalog::SaveConfig(hooks_.dataRoot, config_, err)) {
+            return CmdResult::Err("io_error", err);
+        }
+        stateDirty_.store(true, std::memory_order_release);
+        return CmdResult::Ok();
+    }
+    if (method == "package.switchOrigin") {
+        const std::string pkgId = params.value("packageId", "");
+        const std::string feedId = params.value("feedId", "");
+        const std::string tierStr = params.value("tier", "");
+        const std::string originUrl = params.value("sourceUrl", "");
+        if (pkgId.empty() || feedId.empty()) {
+            return CmdResult::Err("invalid_params", "packageId and feedId are required");
+        }
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        receipts_ = Catalog::LoadAllReceipts(hooks_.dataRoot);
+        auto rit = receipts_.find(pkgId);
+        if (rit == receipts_.end()) {
+            return CmdResult::Err("not_found", "No existing install receipt for " + pkgId);
+        }
+        rit->second.originTier = TrustTierFromString(tierStr);
+        rit->second.originFeedId = feedId;
+        rit->second.originUrl = originUrl;
+        std::string err;
+        if (!Catalog::SaveReceipt(hooks_.dataRoot, rit->second, err)) {
+            return CmdResult::Err("io_error", err);
+        }
+        stateDirty_.store(true, std::memory_order_release);
+        return CmdResult::Ok(SerializeReceipt(rit->second).dump());
+    }
+    if (method == "updates.stageAllOfficial") {
+        static std::atomic<uint64_t> jobSeq{1};
+        const std::string jobId = "autostage-" + std::to_string(jobSeq.fetch_add(1));
+        EnqueueJob(jobId, "updates.stageAllOfficial", [this](std::string& outMsg, bool& outOk) {
+            HostBuildSnapshot hostInfo = hooks_.getHostBuildInfo ? hooks_.getHostBuildInfo() : HostBuildSnapshot{};
+            MarketConfig cfgCopy;
+            std::vector<CatalogEntry> catCopy;
+            {
+                std::lock_guard<std::mutex> lock(stateMutex_);
+                cfgCopy = config_;
+                cfgCopy.autoStageOfficial = true; // explicit trigger always runs
+                catCopy = catalog_;
+            }
+            const auto receipts = Catalog::LoadAllReceipts(hooks_.dataRoot);
+            const auto res = Staging::RunAutoStageOfficial(
+                transport_, cfgCopy, hooks_.localRoot, hooks_.dataRoot, catCopy, receipts, hostInfo);
+            {
+                std::lock_guard<std::mutex> lock(stateMutex_);
+                RefreshHostBannerLocked();
+            }
+            outOk = res.errors.empty();
+            outMsg = "Staged " + std::to_string(res.newlyStaged.size()) + " official update(s)";
+            if (!res.errors.empty()) outMsg += " (with errors: " + res.errors.front() + ")";
+        });
+        return CmdResult::Ok(json({{"jobId", jobId}, {"started", true}}).dump());
+    }
+    if (method == "updates.armOnExit") {
+        if (!params.contains("armed") || !params["armed"].is_boolean()) {
+            return CmdResult::Err("invalid_params", "armed boolean is required");
+        }
+        const bool armed = params["armed"].get<bool>();
+        if (!hooks_.armUpdaterOnExit) {
+            return CmdResult::Err("unavailable", "Host updater arming unavailable");
+        }
+        hooks_.armUpdaterOnExit(armed);
+        stateDirty_.store(true, std::memory_order_release);
+        return CmdResult::Ok(json({{"armed", armed}}).dump());
+    }
+    if (method == "updates.applyNow") {
+        if (!hooks_.requestExitAndApplyUpdates) {
+            return CmdResult::Err("unavailable", "Host requestExitAndApplyUpdates unavailable");
+        }
+        const bool launchUpdater = params.value("launchUpdaterOnExit", true);
+        if (!hooks_.requestExitAndApplyUpdates(launchUpdater)) {
+            return CmdResult::Err("failed", "Host declined exit-and-apply request");
+        }
+        return CmdResult::Ok(json({{"exiting", true}}).dump());
+    }
+    if (method == "updates.cancelStaged") {
+        const std::string txId = params.value("txId", "");
+        std::string err;
+        if (!Staging::CancelStagedOperation(hooks_.localRoot, txId, err)) {
+            return CmdResult::Err("io_error", err);
+        }
+        {
+            std::lock_guard<std::mutex> lock(stateMutex_);
+            RefreshHostBannerLocked();
+        }
+        stateDirty_.store(true, std::memory_order_release);
+        return CmdResult::Ok();
+    }
+    if (method == "feeds.list") {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        json arr = json::array();
+        for (const auto& f : config_.customFeeds) {
+            arr.push_back({
+                {"id", f.id}, {"name", f.name}, {"url", f.url},
+                {"enabled", f.enabled}, {"expectedSha256", f.expectedSha256},
+                {"lastFetchedUtc", f.lastFetchedUtc}, {"lastError", f.lastError}
+            });
+        }
+        return CmdResult::Ok(json({{"feeds", std::move(arr)}}).dump());
+    }
+    if (method == "feeds.add") {
+        const std::string id = params.value("id", "");
+        const std::string name = params.value("name", id);
+        const std::string url = params.value("url", "");
+        if (!Utils::IsValidPluginId(id) ||
+            (!Utils::StartsWithAsciiIgnoreCase(url, "https://") &&
+             !Utils::StartsWithAsciiIgnoreCase(url, "http://"))) {
+            return CmdResult::Err("invalid_params", "Valid feed id and http(s):// url are required");
+        }
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        for (const auto& f : config_.customFeeds) {
+            if (f.id == id) return CmdResult::Err("conflict", "Feed id already exists: " + id);
+        }
+        CustomFeedSubscription sub;
+        sub.id = id;
+        sub.name = name;
+        sub.url = url;
+        sub.enabled = params.value("enabled", true);
+        sub.expectedSha256 = params.value("expectedSha256", "");
+        config_.customFeeds.push_back(std::move(sub));
+        std::string err;
+        if (!Catalog::SaveConfig(hooks_.dataRoot, config_, err)) {
+            return CmdResult::Err("io_error", err);
+        }
+        stateDirty_.store(true, std::memory_order_release);
+        return CmdResult::Ok();
+    }
+    if (method == "feeds.update") {
+        const std::string id = params.value("id", "");
+        if (id.empty()) return CmdResult::Err("invalid_params", "id is required");
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        bool found = false;
+        for (auto& f : config_.customFeeds) {
+            if (f.id == id) {
+                if (params.contains("name") && params["name"].is_string()) f.name = params["name"].get<std::string>();
+                if (params.contains("url") && params["url"].is_string()) f.url = params["url"].get<std::string>();
+                if (params.contains("enabled") && params["enabled"].is_boolean()) f.enabled = params["enabled"].get<bool>();
+                if (params.contains("expectedSha256") && params["expectedSha256"].is_string()) {
+                    f.expectedSha256 = params["expectedSha256"].get<std::string>();
+                }
+                found = true;
+                break;
+            }
+        }
+        if (!found) return CmdResult::Err("not_found", "Feed not found: " + id);
+        std::string err;
+        if (!Catalog::SaveConfig(hooks_.dataRoot, config_, err)) {
+            return CmdResult::Err("io_error", err);
+        }
+        stateDirty_.store(true, std::memory_order_release);
+        return CmdResult::Ok();
+    }
+    if (method == "feeds.remove") {
+        const std::string id = params.value("id", "");
+        if (id.empty()) return CmdResult::Err("invalid_params", "id is required");
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        const size_t before = config_.customFeeds.size();
+        config_.customFeeds.erase(
+            std::remove_if(config_.customFeeds.begin(), config_.customFeeds.end(),
+                [&](const CustomFeedSubscription& f) { return f.id == id; }),
+            config_.customFeeds.end());
+        if (config_.customFeeds.size() == before) {
+            return CmdResult::Err("not_found", "Feed not found: " + id);
+        }
+        std::string err;
+        if (!Catalog::SaveConfig(hooks_.dataRoot, config_, err)) {
+            return CmdResult::Err("io_error", err);
+        }
+        stateDirty_.store(true, std::memory_order_release);
+        return CmdResult::Ok();
+    }
+    if (method == "settings.update") {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        if (params.contains("language") && params["language"].is_string()) {
+            config_.language = params["language"].get<std::string>();
+        }
+        if (params.contains("proxyMode") && params["proxyMode"].is_string()) {
+            config_.proxyMode = ProxyModeFromString(params["proxyMode"].get<std::string>());
+        }
+        if (params.contains("proxyHost") && params["proxyHost"].is_string()) {
+            config_.proxyHost = params["proxyHost"].get<std::string>();
+        }
+        if (params.contains("proxyPort") && params["proxyPort"].is_number_unsigned()) {
+            const uint32_t p = params["proxyPort"].get<uint32_t>();
+            if (p <= 65535u) config_.proxyPort = static_cast<uint16_t>(p);
+        }
+        if (params.contains("chinaMirrorEnabled") && params["chinaMirrorEnabled"].is_boolean()) {
+            config_.chinaMirrorEnabled = params["chinaMirrorEnabled"].get<bool>();
+        }
+        if (params.contains("mirrorPrefix") && params["mirrorPrefix"].is_string()) {
+            config_.mirrorPrefix = params["mirrorPrefix"].get<std::string>();
+        }
+        if (params.contains("githubPat") && params["githubPat"].is_string()) {
+            config_.githubPat = params["githubPat"].get<std::string>();
+        }
+        if (params.value("clearGithubPat", false)) {
+            config_.githubPat.clear();
+        }
+        if (params.contains("autoStageOfficial") && params["autoStageOfficial"].is_boolean()) {
+            config_.autoStageOfficial = params["autoStageOfficial"].get<bool>();
+        }
+        if (params.contains("includeGithubDiscovered") && params["includeGithubDiscovered"].is_boolean()) {
+            config_.includeGithubDiscovered = params["includeGithubDiscovered"].get<bool>();
+        }
+        if (params.contains("defaultChannel") && params["defaultChannel"].is_string()) {
+            config_.defaultChannel = ChannelFromString(params["defaultChannel"].get<std::string>());
+        }
+        std::string err;
+        if (!Catalog::SaveConfig(hooks_.dataRoot, config_, err)) {
+            return CmdResult::Err("io_error", err);
+        }
+        stateDirty_.store(true, std::memory_order_release);
+        return CmdResult::Ok();
+    }
+    if (method == "link.open") {
+        const std::string url = params.value("url", "");
+        if (!Utils::StartsWithAsciiIgnoreCase(url, "https://") &&
+            !Utils::StartsWithAsciiIgnoreCase(url, "http://")) {
+            return CmdResult::Err("invalid_params", "Only http(s):// URLs may be opened");
+        }
+        if (!hooks_.openExternalUrl) return CmdResult::Err("unavailable", "External URL handler unavailable");
+        std::string err;
+        if (!hooks_.openExternalUrl(url, err)) return CmdResult::Err("failed", err);
+        return CmdResult::Ok();
+    }
+
+    return CmdResult::Err("unknown_method", "Unknown method: " + method);
+}
+
+void Bridge::Tick() {
+    std::vector<PendingJobNotice> notices;
+    {
+        std::lock_guard<std::mutex> lock(stateMutex_);
+        notices = std::move(pendingNotices_);
+        pendingNotices_.clear();
+    }
+    for (const auto& n : notices) {
+        Emit("job.completed", json({
+            {"jobId", n.jobId},
+            {"kind", n.kind},
+            {"ok", n.ok},
+            {"message", n.message}
+        }).dump());
+    }
+
+    if (!visible_ && !baselinePending_ && !stateDirty_.load(std::memory_order_acquire)) {
+        return;
+    }
+
+    const bool baseline = baselinePending_;
+    baselinePending_ = false;
+    const bool dirty = stateDirty_.exchange(false, std::memory_order_acq_rel);
+
+    const std::string appJson = BuildAppearanceJson();
+    if (baseline || appJson != lastAppearanceJson_) {
+        lastAppearanceJson_ = appJson;
+        Emit("appearance.changed", appJson);
+    }
+    if (baseline || dirty) {
+        const std::string stateJson = BuildSnapshotJson();
+        if (baseline || stateJson != lastStateJson_) {
+            lastStateJson_ = stateJson;
+            Emit("state.changed", stateJson);
+        }
+    }
+}
+
+} // namespace GakuMarket::WebPanel

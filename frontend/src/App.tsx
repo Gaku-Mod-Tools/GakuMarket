@@ -1,0 +1,171 @@
+import * as React from 'react'
+import {
+  RiCheckFill,
+  RiCompass3Fill,
+  RiErrorWarningFill,
+  RiFlaskFill,
+  RiLoader4Fill,
+  RiPlugFill,
+  RiRefreshFill,
+  RiSettings3Fill,
+  RiStore2Fill,
+  RiUploadCloud2Fill,
+} from '@remixicon/react'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { DetailModal } from '@/components/DetailModal'
+import { DiscoverView } from '@/components/DiscoverView'
+import { InstalledView } from '@/components/InstalledView'
+import { SettingsView } from '@/components/SettingsView'
+import { useMarketAppearanceEffect, useMarketTextInputBridge } from './hooks'
+import { t } from './i18n'
+import { marketStore, useMarketStore } from './store'
+
+type TabId = 'discover' | 'installed' | 'settings'
+
+export default function App() {
+  const ready = useMarketStore((s) => s.ready)
+  const connected = useMarketStore((s) => s.connected)
+  const bridgeKind = useMarketStore((s) => s.bridgeKind)
+  const error = useMarketStore((s) => s.error)
+  const notice = useMarketStore((s) => s.notice)
+  const snapshot = useMarketStore((s) => s.snapshot)
+  const selectedDetail = useMarketStore((s) => s.selectedDetail)
+  const activePlan = useMarketStore((s) => s.activePlan)
+  const appearance = useMarketStore((s) => s.appearance)
+  const supportedMethods = useMarketStore((s) => s.supportedMethods)
+
+  const [activeTab, setActiveTab] = React.useState<TabId>('discover')
+
+  React.useEffect(() => {
+    void marketStore.start()
+  }, [])
+
+  useMarketAppearanceEffect(appearance)
+  useMarketTextInputBridge(supportedMethods.includes('shell.setTextInputActive'))
+
+  if (!ready || !connected || !snapshot) {
+    return (
+      <div className="flex h-full min-h-full w-full flex-col items-center justify-center gap-4 bg-background p-6 text-muted-foreground">
+        {error ? (
+          <div className="flex max-w-md flex-col items-center gap-3 rounded-xl border bg-card p-6 text-center shadow-sm">
+            <RiPlugFill className="size-6 text-destructive" />
+            <p className="text-gaku-md font-medium text-foreground">GakuMarket Bridge Unavailable</p>
+            <p className="text-gaku-xs">{error}</p>
+            <Button type="button" variant="outline" size="sm" onClick={() => void marketStore.start()}>
+              <RiRefreshFill className="size-4" />
+              Reconnect
+            </Button>
+          </div>
+        ) : (
+          <div className="flex flex-col items-center gap-2.5">
+            <RiLoader4Fill className="size-7 animate-spin text-primary" />
+            <p className="text-gaku-base">Connecting to GakuMarket…</p>
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  const lang = snapshot.settings.language
+  const pendingCount = snapshot.stagedOperations.length
+
+  return (
+    <div className="flex h-full min-h-full w-full flex-col overflow-hidden bg-background text-foreground">
+      {bridgeKind === 'mock' && (
+        <Alert variant="warning" className="rounded-none border-x-0 border-t-0 py-1.5" data-testid="mock-banner">
+          <RiFlaskFill className="size-4" />
+          <AlertDescription className="text-gaku-xs">
+            GakuMarket Preview Mode (Mock Bridge)
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {/* Header & Tabs */}
+      <header className="flex w-full shrink-0 flex-wrap items-center justify-between gap-3 border-b bg-card/70 px-5 py-3">
+        <div className="flex items-center gap-3">
+          <div className="flex size-9 items-center justify-center rounded-lg bg-primary/15 text-primary">
+            <RiStore2Fill className="size-5" />
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <h1 className="text-gaku-lg font-semibold leading-tight">{t(lang, 'appTitle')}</h1>
+              <Badge variant="outline" className="font-mono text-gaku-micro">
+                Loader v{snapshot.host.loaderVersion}
+              </Badge>
+              {pendingCount > 0 && (
+                <Badge variant="warning" data-testid="header-pending-badge">
+                  {pendingCount} {t(lang, 'stagedBadge')}
+                </Badge>
+              )}
+            </div>
+            <p className="text-gaku-xs text-muted-foreground">{t(lang, 'appSubtitle')}</p>
+          </div>
+        </div>
+
+        <nav className="flex flex-wrap items-center gap-1.5" role="tablist">
+          <Button
+            type="button"
+            size="sm"
+            variant={activeTab === 'discover' ? 'default' : 'ghost'}
+            onClick={() => setActiveTab('discover')}
+            data-testid="tab-discover"
+          >
+            <RiCompass3Fill className="size-4" />
+            {t(lang, 'tabDiscover')}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant={activeTab === 'installed' ? 'default' : 'ghost'}
+            onClick={() => setActiveTab('installed')}
+            data-testid="tab-installed"
+          >
+            <RiUploadCloud2Fill className="size-4" />
+            {t(lang, 'tabInstalled')}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant={activeTab === 'settings' ? 'default' : 'ghost'}
+            onClick={() => setActiveTab('settings')}
+            data-testid="tab-settings"
+          >
+            <RiSettings3Fill className="size-4" />
+            {t(lang, 'tabSettings')}
+          </Button>
+        </nav>
+      </header>
+
+      {/* Main Content */}
+      <main className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+        <div className="space-y-4">
+          {notice && (
+            <Alert variant={notice.kind === 'error' ? 'destructive' : 'info'} data-testid="action-notice">
+              {notice.kind === 'error' ? <RiErrorWarningFill className="size-4" /> : <RiCheckFill className="size-4" />}
+              <AlertDescription className="flex items-center justify-between gap-2 text-gaku-sm">
+                <span>{notice.text}</span>
+                <button
+                  type="button"
+                  className="text-gaku-xs underline"
+                  onClick={() => marketStore.clearNotice()}
+                >
+                  {t(lang, 'closeBtn')}
+                </button>
+              </AlertDescription>
+            </Alert>
+          )}
+
+          {activeTab === 'discover' && <DiscoverView snapshot={snapshot} />}
+          {activeTab === 'installed' && <InstalledView snapshot={snapshot} />}
+          {activeTab === 'settings' && <SettingsView snapshot={snapshot} />}
+        </div>
+      </main>
+
+      {selectedDetail && (
+        <DetailModal entry={selectedDetail} snapshot={snapshot} plan={activePlan} />
+      )}
+    </div>
+  )
+}

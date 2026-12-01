@@ -1,0 +1,644 @@
+import type {
+  CatalogEntry,
+  InstallPlan,
+  MarketBridgeClient,
+  MarketEventName,
+  MarketEvents,
+  MarketMethodName,
+  MarketMethods,
+  MarketSnapshot,
+} from './protocol'
+
+function clone<T>(v: T): T {
+  return JSON.parse(JSON.stringify(v)) as T
+}
+
+export class MockMarketBridgeClient implements MarketBridgeClient {
+  readonly kind = 'mock' as const
+  private readonly handlers = new Map<MarketEventName, Set<(payload: never) => void>>()
+  private snapshot: MarketSnapshot
+
+  constructor(initial?: Partial<MarketSnapshot>) {
+    const catalog: CatalogEntry[] = [
+      {
+        id: 'gakuloader.core',
+        kind: 'loader',
+        systemPlugin: true,
+        name: 'GakuLoader',
+        localizedNames: { 'zh-CN': 'GakuLoader 核心框架', en: 'GakuLoader Core', ja: 'GakuLoader コア' },
+        summary: 'Native plugin host, WebView2 shell, and atomic self-updater.',
+        localizedSummaries: {
+          'zh-CN': '原生插件宿主、WebView2 管理面板与原子自更新器。',
+          ja: 'ネイティブプラグインホストとアトミック自動更新。',
+        },
+        authors: ['GakuLoader Contributors'],
+        license: 'GPL-3.0-only',
+        categories: ['core'],
+        tags: ['loader', 'core'],
+        repositoryUrl: 'https://github.com/Gaku-Mod-Tools/GakuLoader',
+        issuesUrl: 'https://github.com/Gaku-Mod-Tools/GakuLoader/issues',
+        homepageUrl: 'https://github.com/Gaku-Mod-Tools/GakuLoader',
+        minLoaderVersion: '',
+        entryDll: '',
+        auxiliaryDlls: [],
+        dependencies: [],
+        conflicts: [],
+        primaryTier: 'official',
+        primaryFeedId: 'official',
+        primarySourceUrl: 'https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/official.json',
+        hasRelease: true,
+        unreviewed: false,
+        withdrawn: { withdrawn: false, reason: '', replacementId: '', severity: 'high' },
+        allSources: [
+          {
+            tier: 'official',
+            feedId: 'official',
+            feedName: 'Official Registry',
+            sourceUrl: 'https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/official.json',
+            repoFullName: 'Gaku-Mod-Tools/GakuLoader',
+            hasRelease: true,
+            releases: [
+              {
+                version: '1.3.0',
+                prerelease: false,
+                publishedAtUtc: '2026-12-01T10:00:00Z',
+                downloadUrl: 'https://github.com/Gaku-Mod-Tools/GakuLoader/releases/download/v1.3.0/GakuLoader-v1.3.0-win-x64.zip',
+                assetName: 'GakuLoader-v1.3.0-win-x64.zip',
+                sha256: 'abc123',
+                hasSignature: true,
+                releaseNotes: 'Added Plugin Marketplace host API and Ed25519 updater.',
+                sizeBytes: 3420120,
+              },
+            ],
+          },
+        ],
+        releases: [
+          {
+            version: '1.3.0',
+            prerelease: false,
+            publishedAtUtc: '2026-12-01T10:00:00Z',
+            downloadUrl: 'https://github.com/Gaku-Mod-Tools/GakuLoader/releases/download/v1.3.0/GakuLoader-v1.3.0-win-x64.zip',
+            assetName: 'GakuLoader-v1.3.0-win-x64.zip',
+            sha256: 'abc123',
+            hasSignature: true,
+            releaseNotes: 'Added Plugin Marketplace host API and Ed25519 updater.',
+            sizeBytes: 3420120,
+          },
+        ],
+        readmeByLang: {
+          'zh-CN': '# GakuLoader\n\n提供安全的原生插件加载、WebView2 面板宿主与退出期原子更新。',
+          en: '# GakuLoader\n\nNative plugin host and Ed25519-verified atomic self-updater.',
+          ja: '# GakuLoader\n\nネイティブプラグインホストと自動更新機構。',
+        },
+        changelog: '## v1.3.0\n- Added `gakuloader.plugin-management/v1`\n- Added `GakuUpdater.exe`',
+      },
+      {
+        id: 'gaku.motion',
+        kind: 'plugin',
+        systemPlugin: false,
+        name: 'GakuMotion',
+        localizedNames: { 'zh-CN': 'GakuMotion 动作控制', en: 'GakuMotion', ja: 'GakuMotion' },
+        summary: 'Custom animation, facial and dance control for Gakumas.',
+        localizedSummaries: {
+          'zh-CN': '面向学园偶像大师的动作、表情与舞蹈控制插件。',
+          ja: '学マス向けモーション・表情・ダンス制御プラグイン。',
+        },
+        authors: ['Gaku-Mod-Tools'],
+        license: 'MIT',
+        categories: ['animation', 'camera'],
+        tags: ['dance', 'vmd', 'pose'],
+        repositoryUrl: 'https://github.com/Gaku-Mod-Tools/GakuMotion',
+        issuesUrl: 'https://github.com/Gaku-Mod-Tools/GakuMotion/issues',
+        homepageUrl: 'https://github.com/Gaku-Mod-Tools/GakuMotion',
+        minLoaderVersion: '>=1.2.0',
+        entryDll: 'GakuMotion.dll',
+        auxiliaryDlls: ['GakuMotion.VmdImporter.Native.dll'],
+        dependencies: [{ id: 'gaku.burst-bridge', versionRange: '>=0.4.0', kind: 'optional' }],
+        conflicts: [],
+        primaryTier: 'curated',
+        primaryFeedId: 'curated',
+        primarySourceUrl: 'https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/curated.json',
+        hasRelease: true,
+        unreviewed: false,
+        withdrawn: { withdrawn: false, reason: '', replacementId: '', severity: 'high' },
+        allSources: [
+          {
+            tier: 'curated',
+            feedId: 'curated',
+            feedName: 'Curated Registry',
+            sourceUrl: 'https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/curated.json',
+            repoFullName: 'Gaku-Mod-Tools/GakuMotion',
+            hasRelease: true,
+            releases: [
+              {
+                version: '0.8.0',
+                prerelease: false,
+                publishedAtUtc: '2026-11-28T08:00:00Z',
+                downloadUrl: 'https://github.com/Gaku-Mod-Tools/GakuMotion/releases/download/v0.8.0/GakuMotion-v0.8.0-win-x64.zip',
+                assetName: 'GakuMotion-v0.8.0-win-x64.zip',
+                sha256: 'def456',
+                hasSignature: false,
+                releaseNotes: 'Improved facial expression blending.',
+                sizeBytes: 1850200,
+              },
+              {
+                version: '0.9.0-beta.1',
+                prerelease: true,
+                publishedAtUtc: '2026-12-01T08:00:00Z',
+                downloadUrl: 'https://github.com/Gaku-Mod-Tools/GakuMotion/releases/download/v0.9.0-beta.1/GakuMotion-v0.9.0-beta.1-win-x64.zip',
+                assetName: 'GakuMotion-v0.9.0-beta.1-win-x64.zip',
+                sha256: 'def789',
+                hasSignature: false,
+                releaseNotes: 'Experimental multi-idol physics sync.',
+                sizeBytes: 1900100,
+              },
+            ],
+          },
+          {
+            tier: 'github-discovered',
+            feedId: 'github-snapshot',
+            feedName: 'GitHub Topic Snapshot',
+            sourceUrl: 'https://github.com/Gaku-Mod-Tools/GakuMotion',
+            repoFullName: 'Gaku-Mod-Tools/GakuMotion',
+            hasRelease: true,
+            releases: [],
+          },
+        ],
+        releases: [
+          {
+            version: '0.8.0',
+            prerelease: false,
+            publishedAtUtc: '2026-11-28T08:00:00Z',
+            downloadUrl: 'https://github.com/Gaku-Mod-Tools/GakuMotion/releases/download/v0.8.0/GakuMotion-v0.8.0-win-x64.zip',
+            assetName: 'GakuMotion-v0.8.0-win-x64.zip',
+            sha256: 'def456',
+            hasSignature: false,
+            releaseNotes: 'Improved facial expression blending.',
+            sizeBytes: 1850200,
+          },
+          {
+            version: '0.9.0-beta.1',
+            prerelease: true,
+            publishedAtUtc: '2026-12-01T08:00:00Z',
+            downloadUrl: 'https://github.com/Gaku-Mod-Tools/GakuMotion/releases/download/v0.9.0-beta.1/GakuMotion-v0.9.0-beta.1-win-x64.zip',
+            assetName: 'GakuMotion-v0.9.0-beta.1-win-x64.zip',
+            sha256: 'def789',
+            hasSignature: false,
+            releaseNotes: 'Experimental multi-idol physics sync.',
+            sizeBytes: 1900100,
+          },
+        ],
+        readmeByLang: {
+          'zh-CN': '# GakuMotion\n\n支持 VMD 舞蹈导入、表情面板与多偶像舞台控制。',
+          en: '# GakuMotion\n\nVMD animation, facial control, and multi-idol choreography.',
+        },
+        changelog: '## v0.8.0\n- Facial channel diagnostics\n- Better dance room compatibility',
+      },
+      {
+        id: 'community.wip-pose',
+        kind: 'plugin',
+        systemPlugin: false,
+        name: 'Community WIP Pose Helper',
+        localizedNames: { 'zh-CN': '社区实验姿势助手' },
+        summary: 'Discovered via gakuloader-plugin topic; awaiting first release.',
+        localizedSummaries: { 'zh-CN': '通过 GitHub Topic 自动发现，仓库尚无正式 Release 资产。' },
+        authors: ['community-dev'],
+        license: 'MIT',
+        categories: ['utility'],
+        tags: ['gakuloader-plugin', 'pose'],
+        repositoryUrl: 'https://github.com/community-dev/wip-pose-helper',
+        issuesUrl: '',
+        homepageUrl: '',
+        minLoaderVersion: '>=1.2.0',
+        entryDll: 'WipPose.dll',
+        auxiliaryDlls: [],
+        dependencies: [],
+        conflicts: [],
+        primaryTier: 'github-discovered',
+        primaryFeedId: 'github-live',
+        primarySourceUrl: 'https://github.com/community-dev/wip-pose-helper',
+        hasRelease: false,
+        unreviewed: true,
+        withdrawn: { withdrawn: false, reason: '', replacementId: '', severity: 'high' },
+        allSources: [
+          {
+            tier: 'github-discovered',
+            feedId: 'github-live',
+            feedName: 'GitHub Live Discovery',
+            sourceUrl: 'https://github.com/community-dev/wip-pose-helper',
+            repoFullName: 'community-dev/wip-pose-helper',
+            hasRelease: false,
+            releases: [],
+          },
+        ],
+        releases: [],
+      },
+      {
+        id: 'legacy.unsafe-cam',
+        kind: 'plugin',
+        systemPlugin: false,
+        name: 'Legacy Unsafe Camera',
+        localizedNames: { 'zh-CN': '旧版相机插件 (已下架)' },
+        summary: 'Deprecated camera hook plugin.',
+        localizedSummaries: { 'zh-CN': '已废弃的高风险旧版相机 Hook 插件。' },
+        authors: ['legacy-author'],
+        license: 'MIT',
+        categories: ['camera'],
+        tags: ['camera'],
+        repositoryUrl: 'https://github.com/legacy/unsafe-cam',
+        issuesUrl: '',
+        homepageUrl: '',
+        minLoaderVersion: '>=1.0.0',
+        entryDll: 'LegacyCam.dll',
+        auxiliaryDlls: [],
+        dependencies: [],
+        conflicts: [],
+        primaryTier: 'curated',
+        primaryFeedId: 'curated',
+        primarySourceUrl: 'https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/curated.json',
+        hasRelease: true,
+        unreviewed: false,
+        withdrawn: {
+          withdrawn: true,
+          reason: 'Conflicts with GakuLoader Camera Authority and causes IL2CPP crashes.',
+          replacementId: 'gaku.motion',
+          severity: 'high',
+        },
+        allSources: [],
+        releases: [
+          {
+            version: '0.2.0',
+            prerelease: false,
+            publishedAtUtc: '2026-10-01T00:00:00Z',
+            downloadUrl: 'https://example.com/legacy.zip',
+            assetName: 'LegacyCam.zip',
+            sha256: '0000',
+            hasSignature: false,
+            releaseNotes: '',
+            sizeBytes: 50000,
+          },
+        ],
+      },
+    ]
+
+    this.snapshot = {
+      host: {
+        loaderVersion: '1.2.0',
+        pluginAbiVersion: 1,
+        updaterPresent: true,
+        pendingUpdateCount: 0,
+        updaterArmedOnExit: false,
+        gameRoot: 'F:\\Games\\gakumas',
+        localRoot: 'F:\\Games\\gakumas\\GakuLoader',
+        pluginsRoot: 'F:\\Games\\gakumas\\GakuLoader\\plugins',
+        stagingRoot: 'F:\\Games\\gakumas\\GakuLoader\\Staging',
+        updaterPath: 'F:\\Games\\gakumas\\GakuLoader\\tools\\GakuUpdater.exe',
+      },
+      settings: {
+        language: 'zh-CN',
+        proxyMode: 'system',
+        proxyHost: '',
+        proxyPort: 7890,
+        chinaMirrorEnabled: false,
+        mirrorPrefix: 'https://gh-proxy.com/',
+        hasGithubPat: false,
+        autoStageOfficial: true,
+        includeGithubDiscovered: true,
+        defaultChannel: 'stable',
+        snapshotMaxAgeHours: 48,
+      },
+      customFeeds: [
+        {
+          id: 'team.mirror',
+          name: 'Team Community Feed',
+          url: 'https://example.com/gakumas/feed.json',
+          enabled: true,
+          expectedSha256: '',
+          lastFetchedUtc: '2026-12-01T12:00:00Z',
+          lastError: '',
+        },
+      ],
+      packagePrefs: {},
+      catalog,
+      receipts: {
+        'gaku.market': {
+          schema: 'gakuloader-receipt/1',
+          packageId: 'gaku.market',
+          kind: 'system-plugin',
+          version: '1.0.0',
+          originTier: 'official',
+          originFeedId: 'official',
+          originUrl: 'https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/official.json',
+          channel: 'stable',
+          pinnedVersion: '',
+          installedAtUtc: '2026-12-01T09:00:00Z',
+          sha256: 'deadbeef',
+          entryDll: 'GakuMarket.dll',
+          auxiliaryDlls: [],
+          ownedFiles: ['plugins/GakuMarket.dll'],
+          autoStaged: false,
+        },
+        'gaku.motion': {
+          schema: 'gakuloader-receipt/1',
+          packageId: 'gaku.motion',
+          kind: 'plugin',
+          version: '0.7.0',
+          originTier: 'github-discovered',
+          originFeedId: 'github-live',
+          originUrl: 'https://github.com/Gaku-Mod-Tools/GakuMotion',
+          channel: 'stable',
+          pinnedVersion: '',
+          installedAtUtc: '2026-11-20T09:00:00Z',
+          sha256: 'cafebabe',
+          entryDll: 'GakuMotion.dll',
+          auxiliaryDlls: [],
+          ownedFiles: ['plugins/GakuMotion.dll'],
+          autoStaged: false,
+        },
+      },
+      localPlugins: [
+        {
+          dllFilename: 'GakuMarket.dll',
+          pluginId: 'gaku.market',
+          name: 'GakuMarket',
+          version: '1.0.0',
+          subVersion: '',
+          loadState: 6,
+          configuredEnabled: true,
+          isSystemPlugin: true,
+          isAuxiliary: false,
+          hasWebPanel: true,
+          hasImGuiPanel: false,
+          statusReason: '',
+        },
+        {
+          dllFilename: 'GakuMotion.dll',
+          pluginId: 'gaku.motion',
+          name: 'GakuMotion',
+          version: '0.7.0',
+          subVersion: '',
+          loadState: 6,
+          configuredEnabled: true,
+          isSystemPlugin: false,
+          isAuxiliary: false,
+          hasWebPanel: false,
+          hasImGuiPanel: true,
+          statusReason: '',
+        },
+      ],
+      stagedOperations: [],
+      autoStageHistory: [
+        {
+          txId: 'tx-seed-1',
+          packageId: 'gaku.market',
+          fromVersion: '0.9.0',
+          toVersion: '1.0.0',
+          timestampUtc: '2026-12-01T09:00:00Z',
+          status: 'applied',
+          detail: 'Magpie auto-stage',
+        },
+      ],
+      lastApplyResult: {
+        present: true,
+        timestampUtc: '2026-12-01T09:00:05Z',
+        mode: 'pre-load',
+        appliedCount: 1,
+        failedCount: 0,
+        deferredCount: 0,
+      },
+      discovery: {
+        snapshotGeneratedAtUtc: '2026-12-01T12:00:00Z',
+        snapshotStale: false,
+        usedLiveGithubScan: false,
+        warnings: [],
+      },
+      busy: { active: false, jobKind: '' },
+      appearance: { theme: 0, uiScale: 1 },
+      ...initial,
+    }
+  }
+
+  private emit<E extends MarketEventName>(event: E, payload: MarketEvents[E]): void {
+    const set = this.handlers.get(event)
+    if (set) for (const fn of set) (fn as (p: unknown) => void)(clone(payload))
+  }
+
+  async request<M extends MarketMethodName>(
+    method: M,
+    params?: MarketMethods[M]['params'],
+  ): Promise<MarketMethods[M]['result']> {
+    const p = (params ?? {}) as Record<string, unknown>
+    switch (method) {
+      case 'bridge.hello':
+        return { protocol: 1, sessionId: 1, pluginVersion: '1.0.0', capabilities: ['shell.setTextInputActive'] } as MarketMethods[M]['result']
+      case 'bridge.ping':
+        return { pong: true } as MarketMethods[M]['result']
+      case 'appearance.get':
+        return clone(this.snapshot.appearance) as MarketMethods[M]['result']
+      case 'shell.setTextInputActive':
+        return {} as MarketMethods[M]['result']
+      case 'state.get':
+        return clone(this.snapshot) as MarketMethods[M]['result']
+      case 'catalog.refresh': {
+        this.snapshot.discovery.usedLiveGithubScan = Boolean(p.forceLiveScan)
+        this.emit('state.changed', this.snapshot)
+        this.emit('job.completed', { jobId: 'mock-refresh', kind: 'catalog.refresh', ok: true, message: 'Catalog refreshed' })
+        return { jobId: 'mock-refresh', started: true } as MarketMethods[M]['result']
+      }
+      case 'catalog.getDetail': {
+        const entry = this.snapshot.catalog.find((c) => c.id === p.packageId)
+        if (!entry) throw new Error('Not found')
+        return clone(entry) as MarketMethods[M]['result']
+      }
+      case 'package.planInstall': {
+        const entry = this.snapshot.catalog.find((c) => c.id === p.packageId)
+        if (!entry) throw new Error('Not found')
+        const rec = this.snapshot.receipts[entry.id]
+        const targetFeed = (p.feedId as string) || entry.primaryFeedId
+        const originSwitchNeeded = Boolean(rec && rec.originFeedId !== targetFeed && !p.confirmOriginSwitch)
+        const plan: InstallPlan = {
+          allowed: !entry.withdrawn.withdrawn && entry.hasRelease && !originSwitchNeeded,
+          blockReason: entry.withdrawn.withdrawn
+            ? entry.withdrawn.reason
+            : !entry.hasRelease
+              ? 'No release asset available'
+              : originSwitchNeeded
+                ? `Origin Pinning: installed from ${rec.originTier} (${rec.originFeedId}), candidate is ${entry.primaryTier} (${targetFeed}).`
+                : '',
+          originPin: {
+            pinned: Boolean(rec),
+            originMatches: !rec || rec.originFeedId === targetFeed,
+            pinnedTier: rec?.originTier ?? 'local-manual',
+            pinnedFeedId: rec?.originFeedId ?? '',
+            pinnedOriginUrl: rec?.originUrl ?? '',
+            candidateTier: entry.primaryTier,
+            candidateFeedId: targetFeed,
+            candidateOriginUrl: entry.primarySourceUrl,
+            requiresUserConfirmation: originSwitchNeeded,
+            message: originSwitchNeeded ? 'Origin switch requires user confirmation.' : '',
+          },
+          steps: entry.hasRelease
+            ? [
+                {
+                  packageId: entry.id,
+                  name: entry.name,
+                  kind: entry.kind,
+                  targetVersion: (p.version as string) || entry.releases[0]?.version || '1.0.0',
+                  tier: entry.primaryTier,
+                  feedId: targetFeed,
+                  isDependency: false,
+                  isUpdate: Boolean(rec),
+                  requiresSignature: entry.kind === 'loader' || (entry.primaryTier === 'official' && entry.kind === 'system-plugin'),
+                  requiresCoreUpdater: entry.kind === 'loader',
+                },
+              ]
+            : [],
+          optionalRecommendations: [],
+          warnings: entry.unreviewed ? ['Unreviewed GitHub repository'] : [],
+          conflicts: [],
+          fileOwnershipConflicts: [],
+        }
+        return plan as MarketMethods[M]['result']
+      }
+      case 'package.install': {
+        const entry = this.snapshot.catalog.find((c) => c.id === p.packageId)
+        if (entry && entry.releases.length > 0) {
+          this.snapshot.stagedOperations = this.snapshot.stagedOperations.filter((o) => o.packageId !== entry.id)
+          this.snapshot.stagedOperations.push({
+            txId: `tx-mock-${entry.id}`,
+            packageId: entry.id,
+            kind: entry.kind,
+            action: this.snapshot.receipts[entry.id] ? 'update' : 'install',
+            targetVersion: (p.version as string) || entry.releases[0].version,
+            requiresCoreUpdater: entry.kind === 'loader',
+            verifyOfficialSignature: entry.kind === 'loader' || entry.primaryTier === 'official',
+            fileCount: 1,
+          })
+          this.snapshot.host.pendingUpdateCount = this.snapshot.stagedOperations.length
+          this.emit('state.changed', this.snapshot)
+          this.emit('job.completed', { jobId: 'mock-install', kind: 'package.install', ok: true, message: `Staged ${entry.id}` })
+        }
+        return { jobId: 'mock-install', started: true } as MarketMethods[M]['result']
+      }
+      case 'package.uninstall': {
+        this.snapshot.stagedOperations.push({
+          txId: `tx-uninst-${String(p.packageId)}`,
+          packageId: String(p.packageId),
+          kind: 'plugin',
+          action: 'uninstall',
+          targetVersion: '',
+          requiresCoreUpdater: false,
+          verifyOfficialSignature: false,
+          fileCount: 0,
+        })
+        this.emit('state.changed', this.snapshot)
+        return { txId: `tx-uninst-${String(p.packageId)}`, packageId: String(p.packageId) } as MarketMethods[M]['result']
+      }
+      case 'package.setEnabled': {
+        const lp = this.snapshot.localPlugins.find((x) => x.dllFilename === p.dllFilename)
+        if (lp) lp.configuredEnabled = Boolean(p.enabled)
+        this.emit('state.changed', this.snapshot)
+        return { dllFilename: String(p.dllFilename), enabled: Boolean(p.enabled) } as MarketMethods[M]['result']
+      }
+      case 'package.setPreferences': {
+        const id = String(p.packageId)
+        const cur = this.snapshot.packagePrefs[id] ?? { channel: 'stable', pinnedVersion: '', autoStageOptOut: false }
+        this.snapshot.packagePrefs[id] = {
+          channel: (p.channel as 'stable' | 'prerelease') ?? cur.channel,
+          pinnedVersion: (p.pinnedVersion as string) ?? cur.pinnedVersion,
+          autoStageOptOut: (p.autoStageOptOut as boolean) ?? cur.autoStageOptOut,
+        }
+        this.emit('state.changed', this.snapshot)
+        return {} as MarketMethods[M]['result']
+      }
+      case 'updates.stageAllOfficial': {
+        this.snapshot.stagedOperations.push({
+          txId: 'tx-mock-loader',
+          packageId: 'gakuloader.core',
+          kind: 'loader',
+          action: 'update',
+          targetVersion: '1.3.0',
+          requiresCoreUpdater: true,
+          verifyOfficialSignature: true,
+          fileCount: 4,
+        })
+        this.snapshot.host.updaterArmedOnExit = true
+        this.emit('state.changed', this.snapshot)
+        this.emit('job.completed', { jobId: 'mock-stage', kind: 'updates.stageAllOfficial', ok: true, message: 'Staged 1 official update' })
+        return { jobId: 'mock-stage', started: true } as MarketMethods[M]['result']
+      }
+      case 'updates.armOnExit': {
+        this.snapshot.host.updaterArmedOnExit = Boolean(p.armed)
+        this.emit('state.changed', this.snapshot)
+        return { armed: this.snapshot.host.updaterArmedOnExit } as MarketMethods[M]['result']
+      }
+      case 'updates.applyNow':
+        return { exiting: true } as MarketMethods[M]['result']
+      case 'updates.cancelStaged': {
+        this.snapshot.stagedOperations = p.txId
+          ? this.snapshot.stagedOperations.filter((x) => x.txId !== p.txId)
+          : []
+        this.emit('state.changed', this.snapshot)
+        return {} as MarketMethods[M]['result']
+      }
+      case 'feeds.add': {
+        this.snapshot.customFeeds.push({
+          id: String(p.id),
+          name: String(p.name),
+          url: String(p.url),
+          enabled: true,
+          expectedSha256: String(p.expectedSha256 ?? ''),
+          lastFetchedUtc: '',
+          lastError: '',
+        })
+        this.emit('state.changed', this.snapshot)
+        return {} as MarketMethods[M]['result']
+      }
+      case 'feeds.update': {
+        const f = this.snapshot.customFeeds.find((x) => x.id === p.id)
+        if (f && typeof p.enabled === 'boolean') f.enabled = p.enabled
+        this.emit('state.changed', this.snapshot)
+        return {} as MarketMethods[M]['result']
+      }
+      case 'feeds.remove': {
+        this.snapshot.customFeeds = this.snapshot.customFeeds.filter((x) => x.id !== p.id)
+        this.emit('state.changed', this.snapshot)
+        return {} as MarketMethods[M]['result']
+      }
+      case 'settings.update': {
+        Object.assign(this.snapshot.settings, {
+          ...(p.language !== undefined ? { language: p.language } : {}),
+          ...(p.proxyMode !== undefined ? { proxyMode: p.proxyMode } : {}),
+          ...(p.proxyHost !== undefined ? { proxyHost: p.proxyHost } : {}),
+          ...(p.proxyPort !== undefined ? { proxyPort: p.proxyPort } : {}),
+          ...(p.chinaMirrorEnabled !== undefined ? { chinaMirrorEnabled: p.chinaMirrorEnabled } : {}),
+          ...(p.mirrorPrefix !== undefined ? { mirrorPrefix: p.mirrorPrefix } : {}),
+          ...(p.autoStageOfficial !== undefined ? { autoStageOfficial: p.autoStageOfficial } : {}),
+          ...(p.includeGithubDiscovered !== undefined ? { includeGithubDiscovered: p.includeGithubDiscovered } : {}),
+          ...(p.githubPat ? { hasGithubPat: true } : {}),
+          ...(p.clearGithubPat ? { hasGithubPat: false } : {}),
+        })
+        this.emit('state.changed', this.snapshot)
+        return {} as MarketMethods[M]['result']
+      }
+      case 'link.open':
+        return {} as MarketMethods[M]['result']
+      default:
+        return {} as MarketMethods[M]['result']
+    }
+  }
+
+  on<E extends MarketEventName>(event: E, handler: (payload: MarketEvents[E]) => void): () => void {
+    let set = this.handlers.get(event)
+    if (!set) {
+      set = new Set()
+      this.handlers.set(event, set)
+    }
+    set.add(handler as (payload: never) => void)
+    return () => set?.delete(handler as (payload: never) => void)
+  }
+
+  close(): void {
+    this.handlers.clear()
+  }
+}

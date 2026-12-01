@@ -1,0 +1,832 @@
+// SPDX-License-Identifier: MIT
+#include "MarketCatalog.hpp"
+#include "MarketCrypto.hpp"
+#include "MarketNetwork.hpp"
+#include "MarketSemVer.hpp"
+#include "MarketStaging.hpp"
+#include "MarketTypes.hpp"
+#include "MarketUtils.hpp"
+#include "MarketWebPanel.hpp"
+#include "MarketZip.hpp"
+
+#include <nlohmann/json.hpp>
+
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <sstream>
+#include <string>
+#include <vector>
+
+using json = nlohmann::json;
+
+namespace {
+
+int g_passed = 0;
+int g_failed = 0;
+
+#define CHECK(cond)                                                                      \
+    do {                                                                                 \
+        if (!(cond)) {                                                                   \
+            std::cerr << "[FAIL] " << __FILE__ << ":" << __LINE__ << " -> " #cond "\n"; \
+            ++g_failed;                                                                  \
+            return;                                                                      \
+        }                                                                                \
+    } while (0)
+
+#define RUN_TEST(fn)                                  \
+    do {                                              \
+        const int beforeFail = g_failed;              \
+        fn();                                         \
+        if (g_failed == beforeFail) {                 \
+            ++g_passed;                               \
+            std::cout << "[PASS] " #fn "\n";          \
+        }                                             \
+    } while (0)
+
+std::filesystem::path MakeTempDir(const std::string& name) {
+    const auto p = std::filesystem::temp_directory_path() / L"gakumarket_tests" / GakuMarket::Utils::Utf8ToWide(name);
+    std::error_code ec;
+    std::filesystem::remove_all(p, ec);
+    std::filesystem::create_directories(p, ec);
+    return p;
+}
+
+void PushLe16(std::vector<uint8_t>& out, uint16_t v) {
+    out.push_back(static_cast<uint8_t>(v & 0xff));
+    out.push_back(static_cast<uint8_t>((v >> 8) & 0xff));
+}
+void PushLe32(std::vector<uint8_t>& out, uint32_t v) {
+    out.push_back(static_cast<uint8_t>(v & 0xff));
+    out.push_back(static_cast<uint8_t>((v >> 8) & 0xff));
+    out.push_back(static_cast<uint8_t>((v >> 16) & 0xff));
+    out.push_back(static_cast<uint8_t>((v >> 24) & 0xff));
+}
+
+struct ZipBuildEntry {
+    std::string name;
+    std::vector<uint8_t> rawData;
+    std::vector<uint8_t> compressedData;
+    uint16_t method{0}; // 0=stored, 8=deflate
+    uint32_t externalAttr{0};
+};
+
+std::vector<uint8_t> BuildZipBytes(const std::vector<ZipBuildEntry>& entries) {
+    std::vector<uint8_t> zip;
+    struct CdRec {
+        ZipBuildEntry e;
+        uint32_t crc;
+        uint32_t offset;
+    };
+    std::vector<CdRec> cds;
+
+    for (const auto& e : entries) {
+        const uint32_t offset = static_cast<uint32_t>(zip.size());
+        const uint32_t crc = GakuMarket::Zip::ComputeCrc32(e.rawData.data(), e.rawData.size());
+        const auto& payload = (e.method == 8) ? e.compressedData : e.rawData;
+
+        PushLe32(zip, 0x04034b50u);
+        PushLe16(zip, 20);
+        PushLe16(zip, 0);
+        PushLe16(zip, e.method);
+        PushLe16(zip, 0);
+        PushLe16(zip, 0);
+        PushLe32(zip, crc);
+        PushLe32(zip, static_cast<uint32_t>(payload.size()));
+        PushLe32(zip, static_cast<uint32_t>(e.rawData.size()));
+        PushLe16(zip, static_cast<uint16_t>(e.name.size()));
+        PushLe16(zip, 0);
+        zip.insert(zip.end(), e.name.begin(), e.name.end());
+        zip.insert(zip.end(), payload.begin(), payload.end());
+        cds.push_back({e, crc, offset});
+    }
+
+    const uint32_t cdOffset = static_cast<uint32_t>(zip.size());
+    for (const auto& cd : cds) {
+        const auto& payload = (cd.e.method == 8) ? cd.e.compressedData : cd.e.rawData;
+        PushLe32(zip, 0x02014b50u);
+        PushLe16(zip, 0x031eu);
+        PushLe16(zip, 20);
+        PushLe16(zip, 0);
+        PushLe16(zip, cd.e.method);
+        PushLe16(zip, 0);
+        PushLe16(zip, 0);
+        PushLe32(zip, cd.crc);
+        PushLe32(zip, static_cast<uint32_t>(payload.size()));
+        PushLe32(zip, static_cast<uint32_t>(cd.e.rawData.size()));
+        PushLe16(zip, static_cast<uint16_t>(cd.e.name.size()));
+        PushLe16(zip, 0);
+        PushLe16(zip, 0);
+        PushLe16(zip, 0);
+        PushLe16(zip, 0);
+        PushLe32(zip, cd.e.externalAttr);
+        PushLe32(zip, cd.offset);
+        zip.insert(zip.end(), cd.e.name.begin(), cd.e.name.end());
+    }
+    const uint32_t cdSize = static_cast<uint32_t>(zip.size()) - cdOffset;
+
+    PushLe32(zip, 0x06054b50u);
+    PushLe16(zip, 0);
+    PushLe16(zip, 0);
+    PushLe16(zip, static_cast<uint16_t>(cds.size()));
+    PushLe16(zip, static_cast<uint16_t>(cds.size()));
+    PushLe32(zip, cdSize);
+    PushLe32(zip, cdOffset);
+    PushLe16(zip, 0);
+    return zip;
+}
+
+std::vector<uint8_t> HexToBytes(std::string_view hex) {
+    std::vector<uint8_t> out;
+    for (size_t i = 0; i + 1 < hex.size(); i += 2) {
+        auto val = [](char c) -> uint8_t {
+            if (c >= '0' && c <= '9') return static_cast<uint8_t>(c - '0');
+            if (c >= 'a' && c <= 'f') return static_cast<uint8_t>(c - 'a' + 10);
+            if (c >= 'A' && c <= 'F') return static_cast<uint8_t>(c - 'A' + 10);
+            return 0;
+        };
+        out.push_back(static_cast<uint8_t>((val(hex[i]) << 4) | val(hex[i + 1])));
+    }
+    return out;
+}
+
+class MockHttpTransport final : public GakuMarket::Network::IHttpTransport {
+public:
+    struct Route {
+        int status{200};
+        std::string body;
+        std::string etag;
+    };
+
+    std::map<std::string, Route> routes;
+    std::vector<std::pair<std::string, std::vector<std::pair<std::string, std::string>>>> recordedRequests;
+
+    GakuMarket::Network::HttpResponse Request(
+        const std::string& url,
+        const GakuMarket::MarketConfig& config,
+        const GakuMarket::Network::HttpRequestOptions& options) override {
+        const auto rewritten = options.allowMirror
+            ? GakuMarket::Network::RewriteUrlForMirror(url, config.chinaMirrorEnabled, config.mirrorPrefix)
+            : GakuMarket::Network::MirrorRewriteResult{url, false};
+        const auto hdrs = GakuMarket::Network::BuildRequestHeaders(
+            url, rewritten.effectiveUrl, rewritten.usedMirror, config, options);
+        recordedRequests.emplace_back(rewritten.effectiveUrl, hdrs);
+
+        GakuMarket::Network::HttpResponse resp;
+        resp.effectiveUrl = rewritten.effectiveUrl;
+        resp.usedMirror = rewritten.usedMirror;
+
+        auto it = routes.find(rewritten.effectiveUrl);
+        if (it == routes.end()) it = routes.find(url);
+        if (it == routes.end()) {
+            resp.ok = false;
+            resp.statusCode = 404;
+            resp.error = "Mock 404 Not Found: " + url;
+            return resp;
+        }
+        resp.statusCode = it->second.status;
+        resp.etag = it->second.etag;
+        if (!options.etag.empty() && !it->second.etag.empty() && options.etag == it->second.etag) {
+            resp.ok = true;
+            resp.notModified = true;
+            resp.statusCode = 304;
+            return resp;
+        }
+        resp.body = it->second.body;
+        resp.ok = (resp.statusCode >= 200 && resp.statusCode < 300);
+        return resp;
+    }
+
+    bool DownloadToFile(
+        const std::string& url,
+        const GakuMarket::MarketConfig& config,
+        const std::filesystem::path& destPath,
+        std::string& outSha256Hex,
+        uint64_t& outBytes,
+        std::string& outError,
+        const GakuMarket::Network::HttpRequestOptions& options = {}) override {
+        const auto resp = Request(url, config, options);
+        if (!resp.ok) {
+            outError = resp.error;
+            return false;
+        }
+        std::error_code ec;
+        std::filesystem::create_directories(destPath.parent_path(), ec);
+        std::ofstream out(destPath, std::ios::binary | std::ios::trunc);
+        out.write(resp.body.data(), static_cast<std::streamsize>(resp.body.size()));
+        out.flush();
+        outBytes = resp.body.size();
+        outSha256Hex = GakuMarket::Crypto::ComputeSha256Hex(
+            reinterpret_cast<const uint8_t*>(resp.body.data()), resp.body.size());
+        return true;
+    }
+};
+
+void TestSemVer() {
+    using namespace GakuMarket::SemVer;
+    CHECK(Parse("1.2.0").valid);
+    CHECK(Parse("v0.4.0-beta.1").valid);
+    CHECK(!Parse("1.2").valid);
+    CHECK(Compare(Parse("1.2.0"), Parse("1.2.0-beta.1")) > 0);
+    CHECK(Compare(Parse("1.2.0-alpha.2"), Parse("1.2.0-alpha.10")) < 0);
+    CHECK(Satisfies("1.2.0", ">=1.2.0"));
+    CHECK(Satisfies("1.2.0", "1.2.0")); // bare version means >=
+    CHECK(!Satisfies("1.1.9", ">=1.2.0"));
+    CHECK(Satisfies("1.5.0", "^1.2.0"));
+    CHECK(!Satisfies("2.0.0", "^1.2.0"));
+    CHECK(Satisfies("0.2.5", "~0.2.1"));
+    CHECK(!Satisfies("0.3.0", "~0.2.1"));
+    CHECK(Satisfies("1.5.0", ">=1.0.0 <2.0.0"));
+    CHECK(Satisfies("2.1.0", "<1.0.0 || >=2.0.0"));
+}
+
+void TestCryptoEd25519AndSha256() {
+    using namespace GakuMarket::Crypto;
+    std::vector<uint8_t> officialPub;
+    CHECK(DecodeBase64(kOfficialReleasePublicKeyBase64, officialPub));
+    CHECK(officialPub.size() == 32);
+
+    const std::string emptyHash = ComputeSha256Hex(nullptr, 0);
+    CHECK(emptyHash == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+
+    const std::string testPubB64 = "fkmCsFUT/azPZhhazzR11dn5qdSxt/TvXIIgb1nkWLA=";
+    const std::string testSigB64 = "jXcPAvjYfempA18Rno9RJ/uHlVAPSXaaJ2IuqsWUuH3sUZL0D37zyNJiBQNifjSMqMB1+E/WMic8VziSgFFyDA==";
+    const std::string sumsText = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  GakuMarket.dll\n";
+
+    SignedSumsResult res;
+    std::string err;
+    CHECK(VerifySignedSums(testPubB64, kLoaderReleaseDomainPrefix, "1.2.3", sumsText, testSigB64, res, err));
+    CHECK(res.fileSha256Lower.at("GakuMarket.dll") == emptyHash);
+
+    // Tampered sums must fail
+    const std::string tamperedSums = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff  GakuMarket.dll\n";
+    CHECK(!VerifySignedSums(testPubB64, kLoaderReleaseDomainPrefix, "1.2.3", tamperedSums, testSigB64, res, err));
+    // Wrong version must fail
+    CHECK(!VerifySignedSums(testPubB64, kLoaderReleaseDomainPrefix, "1.2.4", sumsText, testSigB64, res, err));
+    // Wrong domain prefix must fail
+    CHECK(!VerifySignedSums(testPubB64, "other domain", "1.2.3", sumsText, testSigB64, res, err));
+}
+
+void TestMirrorRoutingAndPatNonLeak() {
+    using namespace GakuMarket::Network;
+    GakuMarket::MarketConfig cfg;
+    cfg.githubPat = "ghp_super_secret_pat_12345";
+    cfg.chinaMirrorEnabled = true;
+    cfg.mirrorPrefix = "https://gh-proxy.com/";
+
+    // Raw GitHub URL rewritten to jsDelivr when China mirror enabled
+    const auto r1 = RewriteUrlForMirror(
+        "https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/official.json",
+        cfg.chinaMirrorEnabled, cfg.mirrorPrefix);
+    CHECK(r1.usedMirror);
+    CHECK(r1.effectiveUrl == "https://cdn.jsdelivr.net/gh/Gaku-Mod-Tools/GakuLoader-Registry@main/official.json");
+    CHECK(!ShouldSendAuthHeader(
+        "https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/official.json",
+        r1.effectiveUrl, r1.usedMirror));
+
+    HttpRequestOptions opts;
+    const auto hdrsMirror = BuildRequestHeaders(
+        "https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/official.json",
+        r1.effectiveUrl, r1.usedMirror, cfg, opts);
+    for (const auto& [k, v] : hdrsMirror) {
+        CHECK(!GakuMarket::Utils::IEqualsAscii(k, "Authorization"));
+        CHECK(v.find("ghp_super_secret_pat") == std::string::npos);
+    }
+
+    // Release ZIP URL rewritten to mirrorPrefix -> PAT must NEVER be sent
+    const auto r2 = RewriteUrlForMirror(
+        "https://github.com/Gaku-Mod-Tools/GakuMotion/releases/download/v1.0.0/GakuMotion.zip",
+        cfg.chinaMirrorEnabled, cfg.mirrorPrefix);
+    CHECK(r2.usedMirror);
+    CHECK(r2.effectiveUrl == "https://gh-proxy.com/https://github.com/Gaku-Mod-Tools/GakuMotion/releases/download/v1.0.0/GakuMotion.zip");
+    CHECK(!ShouldSendAuthHeader("https://github.com/...", r2.effectiveUrl, r2.usedMirror));
+
+    // Direct GitHub API host DOES receive PAT
+    const auto hdrsApi = BuildRequestHeaders(
+        "https://api.github.com/search/repositories?q=topic:gakumas",
+        "https://api.github.com/search/repositories?q=topic:gakumas",
+        false, cfg, opts);
+    bool foundAuth = false;
+    for (const auto& [k, v] : hdrsApi) {
+        if (k == "Authorization" && v == "Bearer ghp_super_secret_pat_12345") foundAuth = true;
+    }
+    CHECK(foundAuth);
+
+    // Redirect to objects.githubusercontent.com must strip PAT
+    CHECK(!ShouldSendAuthHeader(
+        "https://github.com/foo/bar/releases/download/v1/a.zip",
+        "https://objects.githubusercontent.com/github-production-release-asset/foo.zip",
+        false));
+}
+
+void TestZipSecurityAndDeflate() {
+    using namespace GakuMarket::Zip;
+    std::string norm, err;
+
+    // Traversal & illegal paths rejected
+    CHECK(!ValidateZipEntryPath("../evil.dll", false, 0, norm, err));
+    CHECK(!ValidateZipEntryPath("plugins/../../evil.dll", false, 0, norm, err));
+    CHECK(!ValidateZipEntryPath("/abs.dll", false, 0, norm, err));
+    CHECK(!ValidateZipEntryPath("\\unc\\share\\evil.dll", false, 0, norm, err));
+    CHECK(!ValidateZipEntryPath("C:\\evil.dll", false, 0, norm, err));
+    CHECK(!ValidateZipEntryPath("CON.dll", false, 0, norm, err));
+    CHECK(!ValidateZipEntryPath("NUL", false, 0, norm, err));
+    CHECK(!ValidateZipEntryPath("foo. ", false, 0, norm, err));
+    CHECK(!ValidateZipEntryPath("symlink.dll", false, 0xA000u << 16, norm, err));
+    CHECK(ValidateZipEntryPath("plugins/Sample.dll", false, 0, norm, err));
+    CHECK(norm == "plugins/Sample.dll");
+
+    // Allowlist enforcement
+    std::string tRoot, tRel;
+    CHECK(!MapArchivePathToTarget("plugin", "version.dll", tRoot, tRel, err));
+    CHECK(!MapArchivePathToTarget("plugin", "GakuLoader/tools/GakuUpdater.exe", tRoot, tRel, err));
+    CHECK(MapArchivePathToTarget("plugin", "GakuLoader/plugins/Sample.dll", tRoot, tRel, err));
+    CHECK(tRoot == "plugins" && tRel == "Sample.dll");
+
+    CHECK(!MapArchivePathToTarget("loader", "plugins/Random.dll", tRoot, tRel, err));
+    CHECK(MapArchivePathToTarget("loader", "version.dll", tRoot, tRel, err));
+    CHECK(tRoot == "game-root" && tRel == "version.dll");
+    CHECK(MapArchivePathToTarget("loader", "GakuLoader/tools/GakuUpdater.exe", tRoot, tRel, err));
+    CHECK(tRoot == "local-root" && tRel == "tools/GakuUpdater.exe");
+
+    // Test real DEFLATE + Stored ZIP extraction
+    const std::string expectedDeflateStr = "Hello GakuMarket DEFLATE test payload repeated repeated repeated! 1234567890";
+    const std::vector<uint8_t> deflatedBytes = HexToBytes(
+        "f348cdc9c957704fcc2ef54d2cca4e2d51707175f3710c715528492d2e512848acccc94f4c51284a2d484d2c49c5c2505430343236313533b7b0340000");
+
+    ZipBuildEntry dllEntry;
+    dllEntry.name = "SamplePlugin.dll";
+    dllEntry.rawData = {'M', 'Z', 'O', 'K'};
+    dllEntry.method = 0;
+
+    ZipBuildEntry cfgEntry;
+    cfgEntry.name = "assets/readme.txt";
+    cfgEntry.rawData.assign(expectedDeflateStr.begin(), expectedDeflateStr.end());
+    cfgEntry.compressedData = deflatedBytes;
+    cfgEntry.method = 8;
+
+    const auto zipData = BuildZipBytes({dllEntry, cfgEntry});
+    const auto tempDir = MakeTempDir("zip_ok");
+    const auto zipPath = tempDir / L"sample.zip";
+    const auto payloadDir = tempDir / L"payload";
+    {
+        std::ofstream out(zipPath, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(zipData.data()), static_cast<std::streamsize>(zipData.size()));
+    }
+
+    std::vector<ExtractedFile> extracted;
+    CHECK(ExtractAndVerifyPackageZip(zipPath, payloadDir, "plugin", "SamplePlugin.dll", extracted, err));
+    CHECK(extracted.size() == 2);
+    std::string readDeflate;
+    CHECK(GakuMarket::Utils::ReadTextFile(payloadDir / L"plugins" / L"assets" / L"readme.txt", readDeflate, err));
+    CHECK(readDeflate == expectedDeflateStr);
+
+    // Traversal ZIP must fail extraction
+    ZipBuildEntry evilEntry;
+    evilEntry.name = "../pwn.dll";
+    evilEntry.rawData = {'M', 'Z'};
+    const auto badZipData = BuildZipBytes({evilEntry});
+    const auto badZipPath = tempDir / L"evil.zip";
+    {
+        std::ofstream out(badZipPath, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(badZipData.data()), static_cast<std::streamsize>(badZipData.size()));
+    }
+    CHECK(!ExtractAndVerifyPackageZip(badZipPath, payloadDir, "plugin", "", extracted, err));
+}
+
+void TestTrustClampingDedupWithdrawnAndOriginPinning() {
+    using namespace GakuMarket;
+    using namespace GakuMarket::Catalog;
+
+    // Custom feed tries to claim trustTier="official" -> must be clamped to CustomFeed!
+    const std::string customFeedJson = R"({
+      "packages": [
+        {
+          "trustTier": "official",
+          "manifest": {
+            "schema": "gakuloader-plugin/1",
+            "id": "gaku.sample",
+            "kind": "plugin",
+            "name": "Sample From Custom",
+            "install": { "layout": "plugins-root", "entryDll": "Sample.dll" }
+          },
+          "releases": [
+            { "version": "1.2.0", "downloadUrl": "https://example.com/sample-custom.zip" }
+          ]
+        }
+      ]
+    })";
+
+    const std::string curatedFeedJson = R"({
+      "packages": [
+        {
+          "manifest": {
+            "schema": "gakuloader-plugin/1",
+            "id": "gaku.sample",
+            "kind": "plugin",
+            "name": "Sample Curated",
+            "install": { "layout": "plugins-root", "entryDll": "Sample.dll" }
+          },
+          "releases": [
+            { "version": "1.1.0", "downloadUrl": "https://github.com/org/sample/releases/download/v1.1.0/Sample.zip" }
+          ]
+        },
+        {
+          "manifest": {
+            "schema": "gakuloader-plugin/1",
+            "id": "gaku.deprecated",
+            "kind": "plugin",
+            "name": "Old Plugin",
+            "install": { "layout": "plugins-root", "entryDll": "Old.dll" }
+          },
+          "releases": [
+            { "version": "0.9.0", "downloadUrl": "https://github.com/org/old/releases/download/v0.9.0/Old.zip" }
+          ]
+        }
+      ]
+    })";
+
+    std::vector<ProvenanceSource> cSrcs, curSrcs;
+    std::map<std::string, PluginManifest> cMans, curMans;
+    std::string genAt, err;
+
+    CHECK(ParseFeedJsonText(customFeedJson, TrustTier::CustomFeed, "my-feed", "My Feed", "https://feed.example.com/index.json",
+        cSrcs, cMans, genAt, err));
+    CHECK(cSrcs.size() == 1);
+    CHECK(cSrcs[0].tier == TrustTier::CustomFeed); // Clamped!
+
+    CHECK(ParseFeedJsonText(curatedFeedJson, TrustTier::Curated, "curated", "Curated", kCuratedFeedUrl,
+        curSrcs, curMans, genAt, err));
+    CHECK(curSrcs.size() == 2);
+
+    std::vector<std::pair<PluginManifest, ProvenanceSource>> items;
+    items.emplace_back(cMans.at("gaku.sample"), cSrcs[0]);
+    items.emplace_back(curMans.at("gaku.sample"), curSrcs[0]);
+    items.emplace_back(curMans.at("gaku.deprecated"), curSrcs[1]);
+
+    // GitHub-discovered repo with valid manifest and NO release
+    PluginManifest noRelMan;
+    CHECK(ParseManifestJsonText(R"({
+      "schema": "gakuloader-plugin/1",
+      "id": "gaku.norelease",
+      "kind": "plugin",
+      "name": "No Release Yet",
+      "install": { "layout": "plugins-root", "entryDll": "NoRel.dll" }
+    })", noRelMan, err));
+    ProvenanceSource noRelSrc;
+    noRelSrc.tier = TrustTier::GithubDiscovered;
+    noRelSrc.feedId = "github-live";
+    noRelSrc.hasRelease = false;
+    items.emplace_back(noRelMan, noRelSrc);
+
+    std::unordered_map<std::string, WithdrawnInfo> withdrawn;
+    CHECK(ParseWithdrawnJsonText(R"({
+      "withdrawn": [
+        { "id": "gaku.deprecated", "reason": "Security issue", "replacementId": "gaku.sample" }
+      ]
+    })", withdrawn, err));
+
+    const auto merged = MergeCatalogSources(items, withdrawn);
+    CHECK(merged.size() == 3);
+
+    // gaku.sample deduped to Curated (highest trust) while preserving BOTH sources
+    const CatalogEntry* sample = nullptr;
+    const CatalogEntry* dep = nullptr;
+    const CatalogEntry* noRel = nullptr;
+    for (const auto& e : merged) {
+        if (e.manifest.id == "gaku.sample") sample = &e;
+        if (e.manifest.id == "gaku.deprecated") dep = &e;
+        if (e.manifest.id == "gaku.norelease") noRel = &e;
+    }
+    CHECK(sample != nullptr);
+    CHECK(sample->primaryTier == TrustTier::Curated);
+    CHECK(sample->allSources.size() == 2);
+    CHECK(dep != nullptr && dep->withdrawn.withdrawn);
+    CHECK(dep->withdrawn.replacementId == "gaku.sample");
+    CHECK(noRel != nullptr && !noRel->hasRelease && noRel->unreviewed);
+
+    // Origin Pinning: installed from custom-feed "my-feed", candidate is curated -> blocked unless confirmed
+    InstallReceipt rec;
+    rec.packageId = "gaku.sample";
+    rec.version = "1.0.0";
+    rec.originTier = TrustTier::CustomFeed;
+    rec.originFeedId = "my-feed";
+    rec.originUrl = "https://feed.example.com/index.json";
+    rec.ownedFiles = {"plugins/Sample.dll"};
+
+    std::map<std::string, InstallReceipt> receipts{{"gaku.sample", rec}};
+    HostBuildSnapshot host;
+    host.loaderVersion = "1.2.0";
+    MarketConfig cfg;
+
+    // Without overrideFeedId, ResolveInstallPlan uses pinned origin ("my-feed") -> allowed
+    const auto planPinned = ResolveInstallPlan("gaku.sample", merged, receipts, {}, host, cfg);
+    CHECK(planPinned.allowed);
+    CHECK(planPinned.steps[0].feedId == "my-feed");
+
+    // Explicitly targeting "curated" without confirmation -> blocked by Origin Pinning
+    const auto planSwitchBlocked = ResolveInstallPlan(
+        "gaku.sample", merged, receipts, {}, host, cfg, "", std::nullopt, false, "curated");
+    CHECK(!planSwitchBlocked.allowed);
+    CHECK(planSwitchBlocked.originPin.requiresUserConfirmation);
+
+    // Confirming origin switch -> allowed
+    const auto planSwitchOk = ResolveInstallPlan(
+        "gaku.sample", merged, receipts, {}, host, cfg, "", std::nullopt, true, "curated");
+    CHECK(planSwitchOk.allowed);
+    CHECK(planSwitchOk.steps[0].feedId == "curated");
+
+    // Withdrawn package blocked
+    const auto planWithdrawn = ResolveInstallPlan("gaku.deprecated", merged, {}, {}, host, cfg);
+    CHECK(!planWithdrawn.allowed);
+}
+
+void TestDependencyConflictAndOwnershipResolver() {
+    using namespace GakuMarket;
+    using namespace GakuMarket::Catalog;
+
+    PluginManifest depM, appM, conflictM;
+    std::string err;
+    CHECK(ParseManifestJsonText(R"({
+      "schema": "gakuloader-plugin/1",
+      "id": "gaku.bridge",
+      "kind": "plugin",
+      "name": "Bridge",
+      "compatibility": { "minLoaderVersion": ">=1.2.0" },
+      "install": { "layout": "plugins-root", "entryDll": "Bridge.dll" }
+    })", depM, err));
+    CHECK(ParseManifestJsonText(R"({
+      "schema": "gakuloader-plugin/1",
+      "id": "gaku.app",
+      "kind": "plugin",
+      "name": "App",
+      "dependencies": [{ "id": "gaku.bridge", "versionRange": ">=0.4.0", "kind": "required" }],
+      "conflicts": [{ "id": "gaku.rival", "versionRange": "*", "reason": "Hook clash" }],
+      "install": { "layout": "plugins-root", "entryDll": "App.dll" }
+    })", appM, err));
+    CHECK(ParseManifestJsonText(R"({
+      "schema": "gakuloader-plugin/1",
+      "id": "gaku.rival",
+      "kind": "plugin",
+      "name": "Rival",
+      "install": { "layout": "plugins-root", "entryDll": "Rival.dll" }
+    })", conflictM, err));
+
+    auto makeSrc = [](const std::string& ver) {
+        ProvenanceSource s;
+        s.tier = TrustTier::Curated;
+        s.feedId = "curated";
+        s.hasRelease = true;
+        s.releases.push_back({ver, false, "", "https://example.com/" + ver + ".zip", "pkg.zip", "", "", "", "", 10});
+        return s;
+    };
+
+    const auto catalog = MergeCatalogSources({
+        {depM, makeSrc("0.5.0")},
+        {appM, makeSrc("1.0.0")},
+        {conflictM, makeSrc("1.0.0")},
+    }, {});
+
+    HostBuildSnapshot host;
+    host.loaderVersion = "1.2.0";
+    MarketConfig cfg;
+
+    // Topological plan: gaku.bridge first, then gaku.app
+    const auto planOk = ResolveInstallPlan("gaku.app", catalog, {}, {}, host, cfg);
+    CHECK(planOk.allowed);
+    CHECK(planOk.steps.size() == 2);
+    CHECK(planOk.steps[0].packageId == "gaku.bridge" && planOk.steps[0].isDependency);
+    CHECK(planOk.steps[1].packageId == "gaku.app" && !planOk.steps[1].isDependency);
+
+    // Incompatible minLoaderVersion
+    HostBuildSnapshot oldHost;
+    oldHost.loaderVersion = "1.1.0";
+    const auto planOldLoader = ResolveInstallPlan("gaku.app", catalog, {}, {}, oldHost, cfg);
+    CHECK(!planOldLoader.allowed);
+
+    // Conflict with installed rival
+    InstallReceipt rivalRec;
+    rivalRec.packageId = "gaku.rival";
+    rivalRec.version = "1.0.0";
+    rivalRec.ownedFiles = {"plugins/Rival.dll"};
+    const auto planConflict = ResolveInstallPlan("gaku.app", catalog, {{"gaku.rival", rivalRec}}, {}, host, cfg);
+    CHECK(!planConflict.allowed);
+    CHECK(!planConflict.conflicts.empty());
+
+    // File ownership conflict
+    InstallReceipt thiefRec;
+    thiefRec.packageId = "gaku.other";
+    thiefRec.version = "1.0.0";
+    thiefRec.ownedFiles = {"plugins/App.dll"};
+    const auto planFileClash = ResolveInstallPlan("gaku.app", catalog, {{"gaku.other", thiefRec}}, {}, host, cfg);
+    CHECK(!planFileClash.allowed);
+    CHECK(!planFileClash.fileOwnershipConflicts.empty());
+}
+
+void TestBridgeAndStagingEndToEnd() {
+    const auto root = MakeTempDir("bridge_e2e");
+    const auto localRoot = root / L"GakuLoader";
+    const auto dataRoot = localRoot / L"PluginData" / L"gaku.market";
+    std::filesystem::create_directories(dataRoot / L"receipts");
+
+    // Build a signed official plugin ZIP
+    ZipBuildEntry dll;
+    dll.name = "GakuTestOfficial.dll";
+    dll.rawData = {'M', 'Z', 'P', 'L', 'U', 'G', 'I', 'N'};
+    const auto zipBytes = BuildZipBytes({dll});
+    const std::string dllSha = GakuMarket::Crypto::ComputeSha256Hex(dll.rawData.data(), dll.rawData.size());
+    const std::string zipSha = GakuMarket::Crypto::ComputeSha256Hex(zipBytes.data(), zipBytes.size());
+
+    // Note: use our test key vector? No, StagePackageInstallOrUpdate uses kOfficialReleasePublicKeyBase64 for Official system-plugin.
+    // For end-to-end staging test without the private signing key of kOfficialReleasePublicKeyBase64, test Curated plugin staging
+    // AND verify that Official system-plugin with an invalid signature IS REJECTED!
+    MockHttpTransport mockHttp;
+    mockHttp.routes["https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/official.json"] = {
+        200,
+        R"({
+          "packages": [{
+            "manifest": {
+              "schema": "gakuloader-plugin/1",
+              "id": "gaku.official-test",
+              "kind": "system-plugin",
+              "systemPlugin": true,
+              "name": "Official Test",
+              "install": { "layout": "plugins-root", "entryDll": "GakuTestOfficial.dll" }
+            },
+            "releases": [{
+              "version": "1.0.0",
+              "downloadUrl": "https://github.com/org/official/releases/download/v1.0.0/Official.zip",
+              "sha256": ")" + zipSha + R"(",
+              "checksumUrl": "https://github.com/org/official/releases/download/v1.0.0/SHA256SUMS.txt",
+              "signatureUrl": "https://github.com/org/official/releases/download/v1.0.0/SHA256SUMS.sig"
+            }]
+          }]
+        })",
+        "etag-off-1"
+    };
+    mockHttp.routes["https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/curated.json"] = {
+        200,
+        R"({
+          "packages": [{
+            "manifest": {
+              "schema": "gakuloader-plugin/1",
+              "id": "gaku.curated-test",
+              "kind": "plugin",
+              "name": "Curated Test",
+              "install": { "layout": "plugins-root", "entryDll": "GakuTestOfficial.dll" }
+            },
+            "releases": [{
+              "version": "1.0.0",
+              "downloadUrl": "https://github.com/org/curated/releases/download/v1.0.0/Curated.zip",
+              "sha256": ")" + zipSha + R"("
+            }]
+          }]
+        })",
+        "etag-cur-1"
+    };
+    mockHttp.routes["https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/withdrawn.json"] = {
+        200, R"({"withdrawn":[]})", "etag-w-1"
+    };
+    // Stale >48h snapshot -> triggers live GitHub scan
+    mockHttp.routes["https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/dist/tagged.json"] = {
+        200, R"({"generatedAtUtc":"2020-01-01T00:00:00Z","packages":[]})", "etag-snap-1"
+    };
+    mockHttp.routes["https://api.github.com/search/repositories?q=topic:gakumas&sort=updated&per_page=30"] = {
+        200, R"({"items":[{"full_name":"someone/cool-plugin","default_branch":"main"}]})", ""
+    };
+    mockHttp.routes["https://api.github.com/search/repositories?q=topic:gakumas-plugin&sort=updated&per_page=30"] = {
+        200, R"({"items":[]})", ""
+    };
+    mockHttp.routes["https://api.github.com/search/repositories?q=topic:gakuloader-plugin&sort=updated&per_page=30"] = {
+        200, R"({"items":[]})", ""
+    };
+    mockHttp.routes["https://raw.githubusercontent.com/someone/cool-plugin/main/gakuloader-plugin.json"] = {
+        200,
+        R"({"schema":"gakuloader-plugin/1","id":"someone.cool","kind":"plugin","name":"Cool","install":{"layout":"plugins-root","entryDll":"Cool.dll"}})",
+        ""
+    };
+    mockHttp.routes["https://api.github.com/repos/someone/cool-plugin/releases?per_page=10"] = {
+        200, R"([])", ""
+    };
+    mockHttp.routes["https://github.com/org/official/releases/download/v1.0.0/Official.zip"] = {
+        200, std::string(zipBytes.begin(), zipBytes.end()), ""
+    };
+    mockHttp.routes["https://github.com/org/official/releases/download/v1.0.0/SHA256SUMS.txt"] = {
+        200, dllSha + "  GakuTestOfficial.dll\n", ""
+    };
+    mockHttp.routes["https://github.com/org/official/releases/download/v1.0.0/SHA256SUMS.sig"] = {
+        200, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==", ""
+    };
+    mockHttp.routes["https://github.com/org/curated/releases/download/v1.0.0/Curated.zip"] = {
+        200, std::string(zipBytes.begin(), zipBytes.end()), ""
+    };
+
+    uint32_t bannerPending = 0;
+    bool armedState = false;
+    bool exitRequested = false;
+
+    GakuMarket::WebPanel::HostHooks hooks;
+    hooks.localRoot = localRoot;
+    hooks.dataRoot = dataRoot;
+    hooks.assetsDir = []() { return std::wstring(L"C:\\fake\\GakuMarket.UI"); };
+    hooks.getHostBuildInfo = [&]() {
+        GakuMarket::HostBuildSnapshot s;
+        s.loaderVersion = "1.2.0";
+        s.updaterPresent = true;
+        return s;
+    };
+    hooks.setPendingUpdateBanner = [&](uint32_t pending, bool, const std::string&) {
+        bannerPending = pending;
+    };
+    hooks.armUpdaterOnExit = [&](bool armed) {
+        armedState = armed;
+        return true;
+    };
+    hooks.requestExitAndApplyUpdates = [&](bool launch) {
+        exitRequested = launch;
+        return true;
+    };
+
+    GakuMarket::WebPanel::Bridge bridge(mockHttp, std::move(hooks), true);
+    bridge.OnShow();
+
+    // 1. bridge.hello
+    const auto helloResp = json::parse(bridge.HandleMessageForTest(
+        R"({"v":1,"type":"request","id":1,"method":"bridge.hello","params":{}})"));
+    CHECK(helloResp["ok"] == true);
+
+    // 2. catalog.refresh (triggers stale snapshot -> live GitHub scan)
+    const auto refResp = json::parse(bridge.HandleMessageForTest(
+        R"({"v":1,"type":"request","id":2,"method":"catalog.refresh","params":{}})"));
+    CHECK(refResp["ok"] == true);
+
+    const auto state1 = json::parse(bridge.HandleMessageForTest(
+        R"({"v":1,"type":"request","id":3,"method":"state.get","params":{}})"));
+    CHECK(state1["ok"] == true);
+    CHECK(state1["result"]["discovery"]["snapshotStale"] == true);
+    CHECK(state1["result"]["discovery"]["usedLiveGithubScan"] == true);
+    bool sawNoRelGithub = false;
+    for (const auto& c : state1["result"]["catalog"]) {
+        if (c["id"] == "someone.cool" && c["hasRelease"] == false && c["unreviewed"] == true) {
+            sawNoRelGithub = true;
+        }
+    }
+    CHECK(sawNoRelGithub);
+
+    // 3. Official system-plugin with bad Ed25519 signature MUST FAIL staging
+    bridge.HandleMessageForTest(
+        R"({"v":1,"type":"request","id":4,"method":"package.install","params":{"packageId":"gaku.official-test"}})");
+    CHECK(!std::filesystem::exists(localRoot / L"Staging" / L"pending-updates.json"));
+
+    // 4. Curated plugin staging succeeds and produces valid gakuloader-staging/1 + receipt
+    bridge.HandleMessageForTest(
+        R"({"v":1,"type":"request","id":5,"method":"package.install","params":{"packageId":"gaku.curated-test"}})");
+    CHECK(std::filesystem::exists(localRoot / L"Staging" / L"pending-updates.json"));
+    CHECK(bannerPending == 1);
+
+    std::string pendingText, err;
+    CHECK(GakuMarket::Utils::ReadTextFile(localRoot / L"Staging" / L"pending-updates.json", pendingText, err));
+    const json pendingDoc = json::parse(pendingText);
+    CHECK(pendingDoc["schema"] == "gakuloader-staging/1");
+    CHECK(pendingDoc["operations"].size() == 1);
+    const auto& op = pendingDoc["operations"][0];
+    CHECK(op["packageId"] == "gaku.curated-test");
+    CHECK(op["action"] == "install");
+    CHECK(op["receiptTargetRelPath"] == "PluginData/gaku.market/receipts/gaku.curated-test.json");
+    CHECK(op["receiptPayloadRelPath"] == "receipt.json");
+    CHECK(op["iniPluginEnable"]["dllFilename"] == "GakuTestOfficial.dll");
+
+    // 5. Feed CRUD + settings + arm + applyNow
+    CHECK(json::parse(bridge.HandleMessageForTest(
+        R"({"v":1,"type":"request","id":6,"method":"feeds.add","params":{"id":"team.feed","name":"Team","url":"https://team.example.com/feed.json"}})"))["ok"] == true);
+    CHECK(json::parse(bridge.HandleMessageForTest(
+        R"({"v":1,"type":"request","id":7,"method":"updates.armOnExit","params":{"armed":true}})")).at("ok") == true);
+    CHECK(armedState == true);
+    CHECK(json::parse(bridge.HandleMessageForTest(
+        R"({"v":1,"type":"request","id":8,"method":"updates.applyNow","params":{"launchUpdaterOnExit":true}})")).at("ok") == true);
+    CHECK(exitRequested == true);
+
+    // 6. Uninstall stages removal and never touches UserData/Configs
+    const auto uninst = json::parse(bridge.HandleMessageForTest(
+        R"({"v":1,"type":"request","id":9,"method":"package.uninstall","params":{"packageId":"gaku.curated-test","dllFilename":"GakuTestOfficial.dll"}})"));
+    CHECK(uninst["ok"] == true);
+}
+
+} // namespace
+
+int main() {
+    RUN_TEST(TestSemVer);
+    RUN_TEST(TestCryptoEd25519AndSha256);
+    RUN_TEST(TestMirrorRoutingAndPatNonLeak);
+    RUN_TEST(TestZipSecurityAndDeflate);
+    RUN_TEST(TestTrustClampingDedupWithdrawnAndOriginPinning);
+    RUN_TEST(TestDependencyConflictAndOwnershipResolver);
+    RUN_TEST(TestBridgeAndStagingEndToEnd);
+
+    std::cout << "GakuMarket native tests: " << g_passed << " passed, " << g_failed << " failed.\n";
+    return g_failed == 0 ? 0 : 1;
+}

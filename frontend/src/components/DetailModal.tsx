@@ -1,0 +1,335 @@
+import * as React from 'react'
+import {
+  RiAlertFill,
+  RiCheckFill,
+  RiCloseLine,
+  RiDownload2Fill,
+  RiExternalLinkLine,
+  RiGitBranchLine,
+} from '@remixicon/react'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Separator } from '@/components/ui/separator'
+import { pickLocalizedText, t, tierLabel } from '@/i18n'
+import type { CatalogEntry, InstallPlan, MarketSnapshot, ReleaseChannel, UiLanguage } from '@/protocol'
+import { marketStore } from '@/store'
+import { TrustBadge } from './TrustBadge'
+
+export function DetailModal({
+  entry,
+  snapshot,
+  plan,
+}: {
+  entry: CatalogEntry
+  snapshot: MarketSnapshot
+  plan: InstallPlan | null
+}) {
+  const lang = snapshot.settings.language
+  const pref = snapshot.packagePrefs[entry.id]
+  const receipt = snapshot.receipts[entry.id]
+  const [docTab, setDocTab] = React.useState<'readme' | 'changelog'>('readme')
+  const [readmeLang, setReadmeLang] = React.useState<UiLanguage>(lang)
+  const [channel, setChannel] = React.useState<ReleaseChannel>(pref?.channel ?? snapshot.settings.defaultChannel)
+  const [pinnedVersion, setPinnedVersion] = React.useState<string>(pref?.pinnedVersion ?? '')
+
+  const displayName = pickLocalizedText(entry.name, entry.localizedNames, lang)
+  const displaySummary = pickLocalizedText(entry.summary, entry.localizedSummaries, lang)
+
+  const readmeText =
+    entry.readmeByLang?.[readmeLang] ??
+    entry.readmeByLang?.default ??
+    entry.readmeByLang?.en ??
+    entry.readmeByLang?.['zh-CN'] ??
+    displaySummary
+
+  const channelReleases = entry.releases.filter((r) => channel === 'prerelease' || !r.prerelease)
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      role="dialog"
+      aria-modal="true"
+      data-testid="detail-modal"
+    >
+      <div className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-lg border bg-card text-card-foreground shadow-xl">
+        {/* Header */}
+        <div className="flex items-start justify-between gap-3 border-b px-5 py-3.5">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-gaku-lg font-semibold">{displayName}</h2>
+              <TrustBadge tier={entry.primaryTier} lang={lang} />
+              {entry.unreviewed && <Badge variant="warning">{t(lang, 'unreviewedBadge')}</Badge>}
+            </div>
+            <p className="mt-0.5 font-mono text-gaku-xs text-muted-foreground">
+              {entry.id} · {entry.authors.join(', ')} {entry.license ? `· ${entry.license}` : ''}
+            </p>
+          </div>
+          <Button type="button" variant="ghost" size="sm" onClick={() => marketStore.closeDetail()} data-testid="close-detail-btn">
+            <RiCloseLine className="size-4" />
+            {t(lang, 'closeBtn')}
+          </Button>
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4 text-gaku-sm">
+          {entry.withdrawn.withdrawn && (
+            <Alert variant="destructive">
+              <RiAlertFill className="mt-0.5 size-4 shrink-0" />
+              <AlertDescription>
+                <div className="font-semibold">{t(lang, 'withdrawnAlert')}</div>
+                <div>{entry.withdrawn.reason}</div>
+                {entry.withdrawn.replacementId && (
+                  <div className="mt-1">
+                    {t(lang, 'replacementLabel')}: <span className="font-mono">{entry.withdrawn.replacementId}</span>
+                  </div>
+                )}
+              </AlertDescription>
+            </Alert>
+          )}
+
+          {/* Channel / Version / Install actions */}
+          <div className="flex flex-wrap items-end gap-3 rounded-md border bg-muted/30 p-3">
+            <label className="space-y-1 text-gaku-xs">
+              <span className="block text-muted-foreground">{t(lang, 'channelLabel')}</span>
+              <select
+                className="h-7 rounded border bg-background px-2 text-gaku-xs"
+                value={channel}
+                onChange={(e) => {
+                  const next = e.target.value as ReleaseChannel
+                  setChannel(next)
+                  void marketStore.setPackagePreferences(entry.id, { channel: next, pinnedVersion })
+                }}
+                data-testid="detail-channel-select"
+              >
+                <option value="stable">Stable</option>
+                <option value="prerelease">Pre-release</option>
+              </select>
+            </label>
+
+            <label className="space-y-1 text-gaku-xs">
+              <span className="block text-muted-foreground">{t(lang, 'versionPinLabel')}</span>
+              <select
+                className="h-7 rounded border bg-background px-2 text-gaku-xs"
+                value={pinnedVersion}
+                onChange={(e) => {
+                  const next = e.target.value
+                  setPinnedVersion(next)
+                  void marketStore.setPackagePreferences(entry.id, { channel, pinnedVersion: next })
+                }}
+                data-testid="detail-version-select"
+              >
+                <option value="">{t(lang, 'latestInChannel')}</option>
+                {channelReleases.map((r) => (
+                  <option key={r.version} value={r.version}>
+                    v{r.version} {r.prerelease ? '(pre)' : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <div className="ml-auto flex items-center gap-2">
+              {entry.repositoryUrl && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void marketStore.openExternalUrl(entry.repositoryUrl)}
+                >
+                  <RiExternalLinkLine className="size-3.5" />
+                  GitHub
+                </Button>
+              )}
+              <Button
+                type="button"
+                size="sm"
+                disabled={entry.withdrawn.withdrawn || !entry.hasRelease}
+                onClick={() => void marketStore.planInstall(entry.id, { version: pinnedVersion || undefined, channel })}
+                data-testid="detail-install-btn"
+              >
+                <RiDownload2Fill className="size-3.5" />
+                {receipt ? t(lang, 'updateBtn') : t(lang, 'installBtn')}
+              </Button>
+            </div>
+          </div>
+
+          {!entry.hasRelease && (
+            <Alert variant="default" data-testid="detail-no-release-alert">
+              <AlertDescription className="text-gaku-xs">{t(lang, 'noReleaseTooltip')}</AlertDescription>
+            </Alert>
+          )}
+
+          {/* Install Plan Preview & Origin Pinning Confirmation */}
+          {plan && (
+            <div className="space-y-2.5 rounded-md border border-primary/40 bg-primary/5 p-3" data-testid="install-plan-panel">
+              <div className="font-semibold">{t(lang, 'confirmPlanTitle')}</div>
+              {plan.blockReason && (
+                <Alert variant={plan.originPin.requiresUserConfirmation ? 'warning' : 'destructive'} className="py-2">
+                  <RiAlertFill className="mt-0.5 size-4 shrink-0" />
+                  <AlertDescription className="text-gaku-xs">
+                    <div>{plan.blockReason}</div>
+                    {plan.originPin.requiresUserConfirmation && (
+                      <div className="mt-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          onClick={() =>
+                            void marketStore.executeInstall(entry.id, {
+                              version: pinnedVersion || undefined,
+                              channel,
+                              confirmOriginSwitch: true,
+                              feedId: plan.originPin.candidateFeedId,
+                            })
+                          }
+                          data-testid="confirm-origin-switch-btn"
+                        >
+                          {t(lang, 'switchOriginBtn')}
+                        </Button>
+                      </div>
+                    )}
+                  </AlertDescription>
+                </Alert>
+              )}
+              {plan.allowed && (
+                <>
+                  <ul className="space-y-1 text-gaku-xs">
+                    {plan.steps.map((s) => (
+                      <li key={s.packageId} className="flex items-center gap-2 font-mono">
+                        <RiCheckFill className="size-3.5 text-success" />
+                        <span>
+                          {s.packageId} → v{s.targetVersion} ({s.isDependency ? 'dep' : s.isUpdate ? 'update' : 'install'})
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() =>
+                        void marketStore.executeInstall(entry.id, {
+                          version: pinnedVersion || undefined,
+                          channel,
+                          confirmOriginSwitch: plan.originPin.requiresUserConfirmation,
+                        })
+                      }
+                      data-testid="confirm-execute-install-btn"
+                    >
+                      {t(lang, 'confirmExecuteBtn')}
+                    </Button>
+                    <Button type="button" variant="ghost" size="sm" onClick={() => marketStore.clearPlan()}>
+                      {t(lang, 'cancelStagedBtn')}
+                    </Button>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {/* Provenance & Origin Pinning */}
+          <div className="space-y-2">
+            <h4 className="flex items-center gap-1.5 font-semibold">
+              <RiGitBranchLine className="size-4 text-primary" />
+              {t(lang, 'provenanceTitle')}
+            </h4>
+            {receipt && (
+              <div className="rounded border bg-muted/30 px-3 py-2 text-gaku-xs">
+                <span className="text-muted-foreground">{t(lang, 'pinnedOriginLabel')}: </span>
+                <span className="font-mono">
+                  {tierLabel(lang, receipt.originTier)} ({receipt.originFeedId})
+                </span>
+              </div>
+            )}
+            <div className="space-y-1">
+              <div className="text-gaku-xs text-muted-foreground">{t(lang, 'allSourcesLabel')}:</div>
+              <div className="flex flex-wrap gap-2">
+                {entry.allSources.map((src) => (
+                  <div
+                    key={`${src.tier}-${src.feedId}`}
+                    className="flex items-center gap-1.5 rounded border px-2 py-1 text-gaku-xs"
+                  >
+                    <TrustBadge tier={src.tier} lang={lang} />
+                    <span className="font-mono">{src.feedId}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <Separator />
+
+          {/* Dependencies & Conflicts */}
+          <div className="space-y-1.5">
+            <h4 className="font-semibold">{t(lang, 'dependenciesTitle')}</h4>
+            <div className="text-gaku-xs text-muted-foreground">
+              minLoaderVersion: <span className="font-mono">{entry.minLoaderVersion || '*'}</span>
+            </div>
+            {entry.dependencies.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {entry.dependencies.map((d) => (
+                  <Badge key={d.id} variant={d.kind === 'required' ? 'default' : 'secondary'}>
+                    {d.id} {d.versionRange} ({d.kind})
+                  </Badge>
+                ))}
+              </div>
+            )}
+            {entry.conflicts.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {entry.conflicts.map((c) => (
+                  <Badge key={c.id} variant="destructive">
+                    Conflict: {c.id} {c.versionRange}
+                  </Badge>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <Separator />
+
+          {/* Multi-lang README & Changelog */}
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex gap-1">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={docTab === 'readme' ? 'default' : 'outline'}
+                  onClick={() => setDocTab('readme')}
+                >
+                  {t(lang, 'readmeTab')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={docTab === 'changelog' ? 'default' : 'outline'}
+                  onClick={() => setDocTab('changelog')}
+                >
+                  {t(lang, 'changelogTab')}
+                </Button>
+              </div>
+              {docTab === 'readme' && (
+                <div className="flex gap-1">
+                  {(['zh-CN', 'en', 'ja'] as UiLanguage[]).map((l) => (
+                    <Button
+                      key={l}
+                      type="button"
+                      size="sm"
+                      variant={readmeLang === l ? 'secondary' : 'ghost'}
+                      onClick={() => setReadmeLang(l)}
+                      data-testid={`readme-lang-${l}`}
+                    >
+                      {l}
+                    </Button>
+                  ))}
+                </div>
+              )}
+            </div>
+            <pre className="max-h-60 overflow-y-auto whitespace-pre-wrap rounded border bg-background p-3 font-sans text-gaku-xs leading-relaxed">
+              {docTab === 'readme' ? readmeText : entry.changelog || 'No changelog available.'}
+            </pre>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}

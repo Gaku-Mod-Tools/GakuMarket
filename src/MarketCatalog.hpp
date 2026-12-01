@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "MarketNetwork.hpp"
+#include "MarketTypes.hpp"
+
+#include <filesystem>
+#include <map>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace GakuMarket::Catalog {
+
+inline constexpr const char* kOfficialFeedUrl =
+    "https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/official.json";
+inline constexpr const char* kCuratedFeedUrl =
+    "https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/curated.json";
+inline constexpr const char* kWithdrawnFeedUrl =
+    "https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/withdrawn.json";
+inline constexpr const char* kTaggedSnapshotUrl =
+    "https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/dist/tagged.json";
+
+// Manifest validation & parsing
+bool ParseManifestJsonText(
+    const std::string& jsonText,
+    PluginManifest& outManifest,
+    std::string& outError);
+
+// Parses feed JSON (official.json, curated.json, custom-feed, or dist/tagged.json).
+// IMPORTANT: authoritativeTier is ALWAYS enforced; remote JSON cannot self-elevate trust tier.
+bool ParseFeedJsonText(
+    const std::string& jsonText,
+    TrustTier authoritativeTier,
+    const std::string& feedId,
+    const std::string& feedName,
+    const std::string& sourceUrl,
+    std::vector<ProvenanceSource>& outSources,
+    std::map<std::string, PluginManifest>& outManifests,
+    std::string& outGeneratedAtUtc,
+    std::string& outError);
+
+// Parses withdrawn.json
+bool ParseWithdrawnJsonText(
+    const std::string& jsonText,
+    std::unordered_map<std::string, WithdrawnInfo>& outWithdrawn,
+    std::string& outError);
+
+// Merges all provenance sources, deduplicating by id using highest-trust tier (lowest rank),
+// preserving ALL provenance sources, and applying withdrawn overrides.
+std::vector<CatalogEntry> MergeCatalogSources(
+    const std::vector<std::pair<PluginManifest, ProvenanceSource>>& items,
+    const std::unordered_map<std::string, WithdrawnInfo>& withdrawnMap);
+
+// Origin Pinning check
+OriginPinStatus CheckOriginPinning(
+    const std::optional<InstallReceipt>& receipt,
+    TrustTier candidateTier,
+    const std::string& candidateFeedId,
+    const std::string& candidateOriginUrl);
+
+// Selects best release for channel and optional pinnedVersion
+std::optional<ReleaseAssetInfo> SelectBestRelease(
+    const CatalogEntry& entry,
+    ReleaseChannel channel,
+    const std::string& pinnedVersion = "");
+
+// Resolves install plan: minLoaderVersion, Origin Pinning, conflicts, recursive required dependencies,
+// and receipt ownedFiles[] collision detection.
+InstallPlan ResolveInstallPlan(
+    const std::string& targetPackageId,
+    const std::vector<CatalogEntry>& catalog,
+    const std::map<std::string, InstallReceipt>& receipts,
+    const std::vector<LocalPluginInfo>& localPlugins,
+    const HostBuildSnapshot& hostInfo,
+    const MarketConfig& config,
+    const std::string& requestedVersion = "",
+    std::optional<ReleaseChannel> channelOverride = std::nullopt,
+    bool confirmOriginSwitch = false,
+    const std::string& overrideFeedId = "");
+
+// Checks whether a snapshot ISO-8601 UTC timestamp is older than maxAgeHours (or missing/invalid).
+bool IsSnapshotStale(const std::string& generatedAtUtc, uint32_t maxAgeHours, uint64_t nowEpochSec = 0);
+
+// Config & Receipt & History persistence
+bool LoadConfig(const std::filesystem::path& dataRoot, MarketConfig& outConfig);
+bool SaveConfig(const std::filesystem::path& dataRoot, const MarketConfig& config, std::string& outError);
+
+bool ParseReceiptJsonText(const std::string& jsonText, InstallReceipt& outReceipt, std::string& outError);
+std::string SerializeReceiptJsonText(const InstallReceipt& receipt);
+
+std::map<std::string, InstallReceipt> LoadAllReceipts(const std::filesystem::path& dataRoot);
+bool SaveReceipt(const std::filesystem::path& dataRoot, const InstallReceipt& receipt, std::string& outError);
+
+std::vector<AutoStageHistoryEntry> LoadAutoStageHistory(const std::filesystem::path& dataRoot);
+bool AppendAutoStageHistory(
+    const std::filesystem::path& dataRoot,
+    const AutoStageHistoryEntry& entry,
+    std::string& outError);
+
+// Built-in official seed baseline (gakuloader.core + gaku.market)
+std::vector<std::pair<PluginManifest, ProvenanceSource>> BuildOfficialSeedItems();
+
+// Wildcard matcher for release asset patterns (e.g. "GakuMotion-*-win-x64.zip")
+bool WildcardMatchAscii(std::string_view pattern, std::string_view text);
+
+// Refresh catalog using Network::IHttpTransport (supports mock transport in tests!)
+struct RefreshResult {
+    std::vector<CatalogEntry> entries;
+    std::string snapshotGeneratedAtUtc;
+    bool snapshotStale{false};
+    bool usedLiveGithubScan{false};
+    std::vector<std::string> warnings;
+};
+
+RefreshResult RefreshCatalogFromNetwork(
+    Network::IHttpTransport& transport,
+    MarketConfig& config,
+    const std::filesystem::path& dataRoot,
+    bool forceLiveGithubScan,
+    bool forceHttpRefresh);
+
+// Fetch multi-language README (zh-CN, en, ja) and changelog for a catalog entry.
+void FetchEntryDocs(
+    Network::IHttpTransport& transport,
+    const MarketConfig& config,
+    const std::filesystem::path& dataRoot,
+    CatalogEntry& entry,
+    const std::string& preferredLang);
+
+} // namespace GakuMarket::Catalog

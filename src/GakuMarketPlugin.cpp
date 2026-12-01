@@ -1,0 +1,418 @@
+// SPDX-License-Identifier: MIT
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+
+#include "../include/GakuPaths.h"
+#include "../include/GakuPlugin.h"
+#include "../include/GakuPluginManagement.h"
+#include "../include/GakuPluginMetadata.h"
+#include "../include/GakuWebPanel.h"
+#include "MarketNetwork.hpp"
+#include "MarketStaging.hpp"
+#include "MarketUtils.hpp"
+#include "MarketWebPanel.hpp"
+
+#include <windows.h>
+#include <shellapi.h>
+
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <memory>
+#include <string>
+
+#pragma comment(lib, "winhttp.lib")
+#pragma comment(lib, "bcrypt.lib")
+#pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "user32.lib")
+
+namespace {
+
+void ModuleAnchor() {}
+
+std::wstring GetModuleDirectory() {
+    HMODULE mod = nullptr;
+    if (!GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(&ModuleAnchor), &mod) || !mod) {
+        return {};
+    }
+    wchar_t buffer[32768]{};
+    const DWORD len = GetModuleFileNameW(mod, buffer, static_cast<DWORD>(std::size(buffer)));
+    if (!len || len >= std::size(buffer)) return {};
+    return std::filesystem::path(buffer, buffer + len).parent_path().wstring();
+}
+
+struct PluginContext {
+    GakuHostApi host{};
+    GakuLogService log{};
+    GakuRuntimeService runtime{};
+    GakuAppearanceService appearance{};
+    GakuPathsV1 paths{};
+    bool hasPaths{false};
+    GakuPluginManagementServiceV1 mgmt{};
+    bool hasMgmt{false};
+
+    std::filesystem::path localRoot;
+    std::filesystem::path dataRoot;
+    std::wstring assetsDir;
+
+    GakuMarket::Network::WinHttpTransport transport;
+    std::unique_ptr<GakuMarket::WebPanel::Bridge> webBridge;
+    GakuWebPanelServiceV1 webPanelService{};
+
+    void Log(GakuLogLevel level, const char* message) const {
+        if (log.write && message) {
+            log.write(log.context, level, message);
+        }
+    }
+};
+
+GakuStatus ApiWebGetAssets(void* context, GakuWebPanelAssetsV1* output) {
+    auto* bridge = static_cast<GakuMarket::WebPanel::Bridge*>(context);
+    return bridge ? bridge->GetAssets(output) : GAKU_E_INVALID_ARGUMENT;
+}
+
+void ApiWebOnShow(void* context) {
+    if (auto* bridge = static_cast<GakuMarket::WebPanel::Bridge*>(context)) bridge->OnShow();
+}
+
+void ApiWebOnHide(void* context) {
+    if (auto* bridge = static_cast<GakuMarket::WebPanel::Bridge*>(context)) bridge->OnHide();
+}
+
+void ApiWebOnUiTick(void* context) {
+    if (auto* bridge = static_cast<GakuMarket::WebPanel::Bridge*>(context)) bridge->OnUiTick();
+}
+
+void ApiWebSetEventSink(void* context, GakuWebPanelEventSink sink, void* userData) {
+    if (auto* bridge = static_cast<GakuMarket::WebPanel::Bridge*>(context)) {
+        bridge->SetEventSink(sink, userData);
+    }
+}
+
+GakuStatus ApiWebHandleMessage(
+    void* context,
+    const char* requestJson,
+    uint32_t responseCapacity,
+    char* responseJson,
+    uint32_t* requiredBytes) {
+    auto* bridge = static_cast<GakuMarket::WebPanel::Bridge*>(context);
+    return bridge
+        ? bridge->HandleMessage(requestJson, responseCapacity, responseJson, requiredBytes)
+        : GAKU_E_INVALID_ARGUMENT;
+}
+
+void ApiWebOnShutdown(void* context) {
+    if (auto* bridge = static_cast<GakuMarket::WebPanel::Bridge*>(context)) bridge->OnShutdown();
+}
+
+GakuStatus Activate(const GakuHostApi* host, void** pluginState) {
+    if (!host || !pluginState || !host->queryService || !host->registerService) {
+        return GAKU_E_INVALID_ARGUMENT;
+    }
+
+    auto ctx = std::make_unique<PluginContext>();
+    ctx->host = *host;
+
+    host->queryService(host->hostContext, GAKU_SERVICE_LOG,
+        GAKU_SERVICE_VERSION, sizeof(ctx->log), &ctx->log);
+    host->queryService(host->hostContext, GAKU_SERVICE_RUNTIME,
+        GAKU_SERVICE_VERSION, sizeof(ctx->runtime), &ctx->runtime);
+    host->queryService(host->hostContext, GAKU_SERVICE_APPEARANCE,
+        GAKU_SERVICE_VERSION, sizeof(ctx->appearance), &ctx->appearance);
+
+    if (host->queryService(host->hostContext, GAKU_SERVICE_PATHS,
+            GAKU_PATHS_VERSION, sizeof(ctx->paths), &ctx->paths) == GAKU_OK &&
+        ctx->paths.getRoot && ctx->paths.ensureRoot) {
+        ctx->hasPaths = true;
+    }
+
+    if (host->queryService(host->hostContext, GAKU_SERVICE_PLUGIN_MANAGEMENT,
+            GAKU_PLUGIN_MANAGEMENT_VERSION, sizeof(ctx->mgmt), &ctx->mgmt) == GAKU_OK &&
+        ctx->mgmt.getHostBuildInfo) {
+        ctx->hasMgmt = true;
+    }
+
+    if (ctx->runtime.localRoot && ctx->runtime.localRoot[0]) {
+        ctx->localRoot = std::filesystem::path(ctx->runtime.localRoot);
+    }
+    if (ctx->hasMgmt && ctx->localRoot.empty()) {
+        GakuHostBuildInfoV1 info{};
+        if (ctx->mgmt.getHostBuildInfo(sizeof(info), &info) == GAKU_OK && info.localRoot[0]) {
+            ctx->localRoot = GakuMarket::Utils::Utf8ToWide(info.localRoot);
+        }
+    }
+    if (ctx->localRoot.empty()) {
+        const std::wstring dllDir = GetModuleDirectory();
+        if (!dllDir.empty()) {
+            ctx->localRoot = std::filesystem::path(dllDir).parent_path();
+        }
+    }
+
+    if (ctx->hasPaths) {
+        ctx->paths.ensureRoot(ctx->paths.context, GAKU_PATH_PLUGIN_DATA);
+        wchar_t buf[1024]{};
+        uint32_t req = 0;
+        if (ctx->paths.getRoot(ctx->paths.context, GAKU_PATH_PLUGIN_DATA,
+                buf, static_cast<uint32_t>(std::size(buf)), &req) == GAKU_OK && buf[0]) {
+            ctx->dataRoot = std::filesystem::path(buf);
+        }
+    }
+    if (ctx->dataRoot.empty()) {
+        ctx->dataRoot = ctx->localRoot / L"PluginData" / L"gaku.market";
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(ctx->dataRoot / L"receipts", ec);
+    std::filesystem::create_directories(ctx->dataRoot / L"feeds-cache", ec);
+
+    const std::wstring dllDir = GetModuleDirectory();
+    if (!dllDir.empty()) {
+        ctx->assetsDir = (std::filesystem::path(dllDir) / L"GakuMarket.UI").wstring();
+    } else {
+        ctx->assetsDir = (std::filesystem::current_path() / L"GakuMarket.UI").wstring();
+    }
+
+    PluginContext* rawCtx = ctx.get();
+    GakuMarket::WebPanel::HostHooks hooks;
+    hooks.pluginVersion = "1.0.0";
+    hooks.localRoot = ctx->localRoot;
+    hooks.dataRoot = ctx->dataRoot;
+    hooks.assetsDir = [rawCtx]() { return rawCtx->assetsDir; };
+    hooks.appearance = [rawCtx]() {
+        GakuMarket::WebPanel::AppearanceInfo info;
+        if (rawCtx->appearance.getAppearance) {
+            GakuUiAppearanceV1 data{};
+            if (rawCtx->appearance.getAppearance(sizeof(data), &data) == GAKU_OK) {
+                info.theme = static_cast<int>(data.theme);
+                info.uiScale = data.uiScale;
+            }
+        }
+        return info;
+    };
+    hooks.getHostBuildInfo = [rawCtx]() {
+        GakuMarket::HostBuildSnapshot snap;
+        if (rawCtx->hasMgmt && rawCtx->mgmt.getHostBuildInfo) {
+            GakuHostBuildInfoV1 info{};
+            if (rawCtx->mgmt.getHostBuildInfo(sizeof(info), &info) == GAKU_OK) {
+                snap.loaderVersion = info.loaderVersion;
+                snap.pluginAbiVersion = info.pluginAbiVersion;
+                snap.updaterPresent = (info.updaterPresent != 0);
+                snap.pendingUpdateCount = info.pendingUpdateCount;
+                snap.updaterArmedOnExit = (info.updaterArmedOnExit != 0);
+                snap.gameRoot = info.gameRoot;
+                snap.localRoot = info.localRoot;
+                snap.pluginsRoot = info.pluginsRoot;
+                snap.stagingRoot = info.stagingRoot;
+                snap.updaterPath = info.updaterPath;
+            }
+        }
+        return snap;
+    };
+    hooks.getLocalPlugins = [rawCtx]() {
+        std::vector<GakuMarket::LocalPluginInfo> out;
+        if (!rawCtx->hasMgmt || !rawCtx->mgmt.getPluginFileCount || !rawCtx->mgmt.getPluginFileAt) {
+            return out;
+        }
+        uint32_t count = 0;
+        if (rawCtx->mgmt.getPluginFileCount(&count) != GAKU_OK) return out;
+        for (uint32_t i = 0; i < count; ++i) {
+            GakuPluginFileEntryV1 ent{};
+            if (rawCtx->mgmt.getPluginFileAt(i, sizeof(ent), &ent) == GAKU_OK) {
+                GakuMarket::LocalPluginInfo item;
+                item.dllFilename = ent.dllFilename;
+                item.pluginId = ent.pluginId;
+                item.name = ent.name;
+                item.version = ent.version;
+                item.subVersion = ent.subVersion;
+                item.loadState = static_cast<uint32_t>(ent.state);
+                item.configuredEnabled = (ent.flags & GAKU_PLUGIN_FILE_FLAG_CONFIGURED_ENABLED) != 0;
+                item.isAuxiliary = (ent.flags & GAKU_PLUGIN_FILE_FLAG_AUXILIARY) != 0;
+                item.isSystemPlugin = (ent.flags & GAKU_PLUGIN_FILE_FLAG_SYSTEM_PLUGIN) != 0;
+                item.hasWebPanel = (ent.flags & GAKU_PLUGIN_FILE_FLAG_HAS_WEB_PANEL) != 0;
+                item.hasImGuiPanel = (ent.flags & GAKU_PLUGIN_FILE_FLAG_HAS_IMGUI_PANEL) != 0;
+                item.statusReason = ent.statusReason;
+                out.push_back(std::move(item));
+            }
+        }
+        return out;
+    };
+    hooks.setPluginEnabled = [rawCtx](const std::string& dllFilename, bool enabled, std::string& outError) -> bool {
+        if (!rawCtx->hasMgmt || !rawCtx->mgmt.setPluginEnabled) {
+            outError = "gakuloader.plugin-management unavailable";
+            return false;
+        }
+        const GakuStatus st = rawCtx->mgmt.setPluginEnabled(dllFilename.c_str(), enabled ? 1u : 0u);
+        if (st != GAKU_OK) {
+            outError = "setPluginEnabled failed (status=" + std::to_string(st) + ")";
+            return false;
+        }
+        return true;
+    };
+    hooks.setPendingUpdateBanner = [rawCtx](uint32_t pendingCount, bool requiresCore, const std::string& summary) {
+        if (rawCtx->hasMgmt && rawCtx->mgmt.setPendingUpdateBanner) {
+            rawCtx->mgmt.setPendingUpdateBanner(pendingCount, requiresCore ? 1u : 0u, summary.c_str());
+        }
+    };
+    hooks.armUpdaterOnExit = [rawCtx](bool armed) -> bool {
+        if (!rawCtx->hasMgmt || !rawCtx->mgmt.armUpdaterOnExit) return false;
+        return rawCtx->mgmt.armUpdaterOnExit(armed ? 1u : 0u) == GAKU_OK;
+    };
+    hooks.requestExitAndApplyUpdates = [rawCtx](bool launchUpdater) -> bool {
+        if (!rawCtx->hasMgmt || !rawCtx->mgmt.requestExitAndApplyUpdates) return false;
+        return rawCtx->mgmt.requestExitAndApplyUpdates(launchUpdater ? 1u : 0u) == GAKU_OK;
+    };
+    hooks.openExternalUrl = [](const std::string& url, std::string& outError) -> bool {
+        const std::wstring wUrl = GakuMarket::Utils::Utf8ToWide(url);
+        if (wUrl.empty()) {
+            outError = "Invalid URL";
+            return false;
+        }
+        const auto rc = reinterpret_cast<INT_PTR>(
+            ShellExecuteW(nullptr, L"open", wUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+        if (rc <= 32) {
+            outError = "ShellExecuteW failed (code " + std::to_string(rc) + ")";
+            return false;
+        }
+        return true;
+    };
+
+    ctx->webBridge = std::make_unique<GakuMarket::WebPanel::Bridge>(
+        ctx->transport, std::move(hooks), false);
+
+    ctx->webPanelService.abiVersion = GAKU_WEB_PANEL_VERSION;
+    ctx->webPanelService.structSize = sizeof(GakuWebPanelServiceV1);
+    ctx->webPanelService.context = ctx->webBridge.get();
+    ctx->webPanelService.getAssets = &ApiWebGetAssets;
+    ctx->webPanelService.onShow = &ApiWebOnShow;
+    ctx->webPanelService.onHide = &ApiWebOnHide;
+    ctx->webPanelService.onUiTick = &ApiWebOnUiTick;
+    ctx->webPanelService.setEventSink = &ApiWebSetEventSink;
+    ctx->webPanelService.handleMessage = &ApiWebHandleMessage;
+    ctx->webPanelService.onShutdown = &ApiWebOnShutdown;
+
+    const GakuStatus webReg = host->registerService(host->hostContext,
+        "gaku.market" GAKU_WEB_PANEL_SERVICE_SUFFIX,
+        sizeof(GakuWebPanelServiceV1), &ctx->webPanelService);
+    if (webReg == GAKU_OK) {
+        ctx->Log(GAKU_LOG_INFO, "[GakuMarket] Registered gaku.market.web-panel/v1");
+    } else {
+        ctx->Log(GAKU_LOG_WARNING, "[GakuMarket] Failed to register gaku.market.web-panel/v1");
+    }
+
+    // Sync pending-updates banner on startup if deferred updates exist
+    if (ctx->hasMgmt && ctx->mgmt.setPendingUpdateBanner) {
+        const auto staged = GakuMarket::Staging::ReadPendingQueue(ctx->localRoot);
+        if (!staged.empty()) {
+            bool requiresCore = false;
+            std::string summary;
+            for (const auto& op : staged) {
+                if (op.requiresCoreUpdater || op.kind == "loader") requiresCore = true;
+                if (!summary.empty()) summary += ", ";
+                summary += op.packageId;
+            }
+            ctx->mgmt.setPendingUpdateBanner(
+                static_cast<uint32_t>(staged.size()), requiresCore ? 1u : 0u, summary.c_str());
+            if (requiresCore && ctx->mgmt.armUpdaterOnExit) {
+                ctx->mgmt.armUpdaterOnExit(1u);
+            }
+        }
+    }
+
+    ctx->Log(GAKU_LOG_INFO, "[GakuMarket] Activated.");
+    *pluginState = ctx.release();
+    return GAKU_OK;
+}
+
+void Shutdown(void* pluginState) {
+    auto* ctx = static_cast<PluginContext*>(pluginState);
+    if (!ctx) return;
+    if (ctx->webBridge) {
+        ctx->webBridge->Invalidate();
+    }
+    ctx->Log(GAKU_LOG_INFO, "[GakuMarket] Shut down.");
+    delete ctx;
+}
+
+} // namespace
+
+extern "C" GAKU_PLUGIN_EXPORT GakuStatus GakuPlugin_Query(
+    uint32_t requestedAbi, uint32_t outputSize, GakuPluginDescriptor* output) {
+    if (requestedAbi != GAKU_ABI_VERSION) return GAKU_E_VERSION;
+    if (!output) return GAKU_E_INVALID_ARGUMENT;
+    if (outputSize < sizeof(GakuPluginDescriptor)) return GAKU_E_SIZE;
+
+    GakuPluginDescriptor desc{};
+    desc.abiVersion = GAKU_ABI_VERSION;
+    desc.structSize = sizeof(GakuPluginDescriptor);
+    desc.id = "gaku.market";
+    desc.name = "GakuMarket";
+    desc.version = "1.0.0";
+    desc.activate = &Activate;
+    desc.shutdown = &Shutdown;
+    *output = desc;
+    return GAKU_OK;
+}
+
+extern "C" GAKU_PLUGIN_EXPORT GakuStatus GakuPlugin_QueryRole(
+    uint32_t requestedAbi, uint32_t outputSize, GakuPluginRoleV1* output) {
+    if (requestedAbi != GAKU_PLUGIN_ROLE_ABI_VERSION) return GAKU_E_VERSION;
+    if (!output) return GAKU_E_INVALID_ARGUMENT;
+    if (outputSize < sizeof(GakuPluginRoleV1)) return GAKU_E_SIZE;
+
+    GakuPluginRoleV1 role{};
+    role.abiVersion = GAKU_PLUGIN_ROLE_ABI_VERSION;
+    role.structSize = sizeof(GakuPluginRoleV1);
+    role.role = GAKU_PLUGIN_ROLE_SYSTEM;
+    role.flags = 0u;
+    *output = role;
+    return GAKU_OK;
+}
+
+extern "C" GAKU_PLUGIN_EXPORT GakuStatus GakuPlugin_QueryMetadata(
+    uint32_t requestedAbi, uint32_t outputSize, GakuPluginMetadataV1* output) {
+    if (requestedAbi != GAKU_METADATA_ABI_VERSION) return GAKU_E_VERSION;
+    if (!output) return GAKU_E_INVALID_ARGUMENT;
+    if (outputSize < sizeof(GakuPluginMetadataV1)) return GAKU_E_SIZE;
+
+    static const char* const kMaintainers[] = {"GakuLoader Contributors"};
+    static const GakuPluginLocalizedTextV1 kLocalizedSummaries[] = {
+        {"en", "Official GakuLoader plugin marketplace and atomic self-update manager."},
+        {"zh-Hans", "GakuLoader 官方插件市场与原子自更新管理插件。"},
+        {"zh-Hant", "GakuLoader 官方外掛市集與原子自更新管理外掛。"},
+        {"ja", "GakuLoader 公式プラグインマーケットおよびアトミック自動更新管理プラグイン。"},
+    };
+
+    const GakuPluginMetadataV1 metadata{
+        GAKU_METADATA_ABI_VERSION,
+        sizeof(GakuPluginMetadataV1),
+        "GakuLoader Contributors",
+        static_cast<uint32_t>(std::size(kMaintainers)),
+        0u,
+        kMaintainers,
+        "",
+        "stable",
+        "Official GakuLoader plugin marketplace and atomic self-update manager.",
+        static_cast<uint32_t>(std::size(kLocalizedSummaries)),
+        0u,
+        kLocalizedSummaries,
+        "https://github.com/Gaku-Mod-Tools/GakuMarket",
+        "https://github.com/Gaku-Mod-Tools/GakuMarket/releases",
+        "https://github.com/Gaku-Mod-Tools/GakuMarket/issues",
+        "MIT",
+        "1.2.0",
+        0u,
+        0u,
+        nullptr,
+        0u,
+        0u,
+        nullptr,
+    };
+    *output = metadata;
+    return GAKU_OK;
+}

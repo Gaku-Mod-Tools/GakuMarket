@@ -1,0 +1,301 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace GakuMarket {
+
+// 5-tier trust ranking (lower numeric rank = higher trust).
+enum class TrustTier : int {
+    Official = 0,
+    Curated = 1,
+    CustomFeed = 2,
+    GithubDiscovered = 3,
+    LocalManual = 4,
+};
+
+inline const char* TrustTierToString(TrustTier tier) {
+    switch (tier) {
+    case TrustTier::Official: return "official";
+    case TrustTier::Curated: return "curated";
+    case TrustTier::CustomFeed: return "custom-feed";
+    case TrustTier::GithubDiscovered: return "github-discovered";
+    case TrustTier::LocalManual: return "local-manual";
+    }
+    return "local-manual";
+}
+
+inline TrustTier TrustTierFromString(const std::string& s) {
+    if (s == "official") return TrustTier::Official;
+    if (s == "curated") return TrustTier::Curated;
+    if (s == "custom-feed") return TrustTier::CustomFeed;
+    if (s == "github-discovered") return TrustTier::GithubDiscovered;
+    return TrustTier::LocalManual;
+}
+
+enum class ReleaseChannel {
+    Stable = 0,
+    Prerelease = 1,
+};
+
+inline const char* ChannelToString(ReleaseChannel ch) {
+    return ch == ReleaseChannel::Prerelease ? "prerelease" : "stable";
+}
+
+inline ReleaseChannel ChannelFromString(const std::string& s) {
+    return (s == "prerelease") ? ReleaseChannel::Prerelease : ReleaseChannel::Stable;
+}
+
+enum class ProxyMode {
+    System = 0,
+    Direct = 1,
+    Http = 2,
+    Socks5 = 3,
+};
+
+inline const char* ProxyModeToString(ProxyMode mode) {
+    switch (mode) {
+    case ProxyMode::System: return "system";
+    case ProxyMode::Direct: return "direct";
+    case ProxyMode::Http: return "http";
+    case ProxyMode::Socks5: return "socks5";
+    }
+    return "system";
+}
+
+inline ProxyMode ProxyModeFromString(const std::string& s) {
+    if (s == "direct") return ProxyMode::Direct;
+    if (s == "http") return ProxyMode::Http;
+    if (s == "socks5") return ProxyMode::Socks5;
+    return ProxyMode::System;
+}
+
+struct CustomFeedSubscription {
+    std::string id;
+    std::string name;
+    std::string url;
+    bool enabled{true};
+    std::string expectedSha256; // optional feed integrity digest
+    std::string lastFetchedUtc;
+    std::string lastError;
+};
+
+struct PackagePreference {
+    ReleaseChannel channel{ReleaseChannel::Stable};
+    std::string pinnedVersion;
+    bool autoStageOptOut{false};
+};
+
+struct MarketConfig {
+    std::string language{"zh-CN"};
+    ProxyMode proxyMode{ProxyMode::System};
+    std::string proxyHost;
+    uint16_t proxyPort{7890};
+    bool chinaMirrorEnabled{false};
+    std::string mirrorPrefix{"https://gh-proxy.com/"};
+    std::string githubPat; // NEVER sent to mirrors!
+    bool autoStageOfficial{true};
+    bool includeGithubDiscovered{true};
+    ReleaseChannel defaultChannel{ReleaseChannel::Stable};
+    uint32_t snapshotMaxAgeHours{48};
+    std::vector<CustomFeedSubscription> customFeeds;
+    std::map<std::string, PackagePreference> packagePrefs;
+};
+
+struct ManifestDependency {
+    std::string id;
+    std::string versionRange{"*"};
+    std::string kind{"required"}; // "required" | "optional"
+};
+
+struct ManifestConflict {
+    std::string id;
+    std::string versionRange{"*"};
+    std::string reason;
+};
+
+struct ManifestReleaseConfig {
+    std::string provider{"github-releases"};
+    std::string assetPattern;
+    std::string prereleaseAssetPattern;
+    std::string checksumAsset{"SHA256SUMS.txt"};
+    std::string signatureAsset{"SHA256SUMS.sig"};
+};
+
+struct ManifestInstallConfig {
+    std::string layout{"plugins-root"}; // "plugins-root" | "game-root-allowlist"
+    std::string entryDll;
+    std::vector<std::string> auxiliaryDlls;
+    std::vector<std::string> preservePaths;
+};
+
+struct PluginManifest {
+    std::string schema;
+    std::string id;
+    std::string kind{"plugin"}; // "plugin" | "system-plugin" | "loader"
+    bool systemPlugin{false};
+    std::string name;
+    std::map<std::string, std::string> localizedNames;
+    std::string summary;
+    std::map<std::string, std::string> localizedSummaries;
+    std::vector<std::string> authors;
+    std::string license;
+    std::vector<std::string> categories;
+    std::vector<std::string> tags;
+    std::string icon;
+    std::string repositoryUrl;
+    std::string issuesUrl;
+    std::string homepageUrl;
+    std::string minLoaderVersion;
+    uint32_t abiVersion{1};
+    std::vector<ManifestDependency> dependencies;
+    std::vector<ManifestConflict> conflicts;
+    ManifestReleaseConfig release;
+    ManifestInstallConfig install;
+};
+
+struct ReleaseAssetInfo {
+    std::string version;
+    bool prerelease{false};
+    std::string publishedAtUtc;
+    std::string downloadUrl;
+    std::string assetName;
+    std::string sha256; // 64-hex if provided by feed/digest
+    std::string checksumUrl;
+    std::string signatureUrl;
+    std::string releaseNotes;
+    uint64_t sizeBytes{0};
+};
+
+struct ProvenanceSource {
+    TrustTier tier{TrustTier::LocalManual};
+    std::string feedId;
+    std::string feedName;
+    std::string sourceUrl;
+    std::string repoFullName; // owner/repo
+    std::vector<ReleaseAssetInfo> releases;
+    bool hasRelease{false};
+};
+
+struct WithdrawnInfo {
+    bool withdrawn{false};
+    std::string reason;
+    std::string replacementId;
+    std::string severity{"high"}; // "high" | "deprecated"
+};
+
+struct CatalogEntry {
+    PluginManifest manifest;
+    TrustTier primaryTier{TrustTier::LocalManual};
+    std::string primaryFeedId;
+    std::string primarySourceUrl;
+    std::vector<ProvenanceSource> allSources;
+    std::vector<ReleaseAssetInfo> releases;
+    bool hasRelease{false};
+    bool unreviewed{false};
+    WithdrawnInfo withdrawn;
+    std::map<std::string, std::string> readmeByLang; // "zh-CN", "en", "ja", "default"
+    std::string changelog;
+    uint32_t stars{0};
+    std::string updatedAtUtc;
+};
+
+struct InstallReceipt {
+    std::string schema{"gakuloader-receipt/1"};
+    std::string packageId;
+    std::string kind{"plugin"};
+    std::string version;
+    TrustTier originTier{TrustTier::LocalManual};
+    std::string originFeedId;
+    std::string originUrl;
+    ReleaseChannel channel{ReleaseChannel::Stable};
+    std::string pinnedVersion;
+    std::string installedAtUtc;
+    std::string sha256;
+    std::string entryDll;
+    std::vector<std::string> auxiliaryDlls;
+    std::vector<std::string> ownedFiles; // relative paths under targetRoot (prefixed e.g. "plugins/Foo.dll" or "game-root/version.dll")
+    bool autoStaged{false};
+};
+
+struct LocalPluginInfo {
+    std::string dllFilename;
+    std::string pluginId;
+    std::string name;
+    std::string version;
+    std::string subVersion;
+    uint32_t loadState{0};
+    bool configuredEnabled{true};
+    bool isSystemPlugin{false};
+    bool isAuxiliary{false};
+    bool hasWebPanel{false};
+    bool hasImGuiPanel{false};
+    std::string statusReason;
+    std::optional<InstallReceipt> receipt;
+};
+
+struct AutoStageHistoryEntry {
+    std::string txId;
+    std::string packageId;
+    std::string fromVersion;
+    std::string toVersion;
+    std::string timestampUtc;
+    std::string status; // "staged" | "applied" | "failed"
+    std::string detail;
+};
+
+struct HostBuildSnapshot {
+    std::string loaderVersion{"1.1.0"};
+    uint32_t pluginAbiVersion{1};
+    bool updaterPresent{false};
+    uint32_t pendingUpdateCount{0};
+    bool updaterArmedOnExit{false};
+    std::string gameRoot;
+    std::string localRoot;
+    std::string pluginsRoot;
+    std::string stagingRoot;
+    std::string updaterPath;
+};
+
+struct OriginPinStatus {
+    bool pinned{false};
+    bool originMatches{true};
+    TrustTier pinnedTier{TrustTier::LocalManual};
+    std::string pinnedFeedId;
+    std::string pinnedOriginUrl;
+    TrustTier candidateTier{TrustTier::LocalManual};
+    std::string candidateFeedId;
+    std::string candidateOriginUrl;
+    bool requiresUserConfirmation{false};
+    std::string message;
+};
+
+struct PlannedInstallStep {
+    std::string packageId;
+    std::string name;
+    std::string kind;
+    std::string targetVersion;
+    TrustTier tier{TrustTier::LocalManual};
+    std::string feedId;
+    bool isDependency{false};
+    bool isUpdate{false};
+    bool requiresSignature{false};
+    bool requiresCoreUpdater{false};
+};
+
+struct InstallPlan {
+    bool allowed{false};
+    std::string blockReason;
+    OriginPinStatus originPin;
+    std::vector<PlannedInstallStep> steps;
+    std::vector<std::string> optionalRecommendations;
+    std::vector<std::string> warnings;
+    std::vector<std::string> conflicts;
+    std::vector<std::string> fileOwnershipConflicts;
+};
+
+} // namespace GakuMarket

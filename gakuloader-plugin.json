@@ -1,0 +1,56 @@
+{
+  "schema": "gakuloader-plugin/1",
+  "id": "gaku.market",
+  "kind": "system-plugin",
+  "systemPlugin": true,
+  "name": "GakuMarket",
+  "localizedNames": {
+    "zh-CN": "GakuMarket 插件市场",
+    "en": "GakuMarket Plugin Marketplace",
+    "ja": "GakuMarket プラグインマーケット"
+  },
+  "summary": "Official GakuLoader plugin marketplace and self-update manager.",
+  "localizedSummaries": {
+    "zh-CN": "GakuLoader 官方系统插件：提供插件发现、多级来源可信度校验、依赖解析与原子自更新管理。",
+    "en": "Official GakuLoader system plugin for plugin discovery, trust verification, dependency resolution, and atomic self-updates.",
+    "ja": "GakuLoader 公式システムプラグイン：プラグイン検索、信頼性検証、依存関係解決、およびアトミック自動更新管理を提供します。"
+  },
+  "authors": [
+    "GakuLoader Contributors"
+  ],
+  "license": "MIT",
+  "categories": [
+    "system",
+    "management"
+  ],
+  "tags": [
+    "marketplace",
+    "updater",
+    "system-plugin",
+    "gakuloader-plugin"
+  ],
+  "links": {
+    "repository": "https://github.com/Gaku-Mod-Tools/GakuMarket",
+    "issues": "https://github.com/Gaku-Mod-Tools/GakuMarket/issues",
+    "homepage": "https://github.com/Gaku-Mod-Tools/GakuMarket"
+  },
+  "compatibility": {
+    "minLoaderVersion": ">=1.2.0",
+    "abiVersion": 1
+  },
+  "dependencies": [],
+  "conflicts": [],
+  "release": {
+    "provider": "github-releases",
+    "assetPattern": "GakuMarket-*-win-x64.zip",
+    "prereleaseAssetPattern": "GakuMarket-*-win-x64.zip",
+    "checksumAsset": "SHA256SUMS.txt",
+    "signatureAsset": "SHA256SUMS.sig"
+  },
+  "install": {
+    "layout": "plugins-root",
+    "entryDll": "GakuMarket.dll",
+    "auxiliaryDlls": [],
+    "preservePaths": []
+  }
+}
