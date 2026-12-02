@@ -85,6 +85,17 @@ class MarketStore {
       bridge.on('appearance.changed', (app) => {
         this.setState({ appearance: app })
       }),
+      bridge.on('language.changed', ({ language }) => {
+        const snap = this.state.snapshot
+        if (snap && snap.settings.language !== language) {
+          this.setState({
+            snapshot: {
+              ...snap,
+              settings: { ...snap.settings, language },
+            },
+          })
+        }
+      }),
       bridge.on('job.completed', (job) => {
         this.setState({
           notice: { kind: job.ok ? 'success' : 'error', text: job.message },

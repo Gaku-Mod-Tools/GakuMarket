@@ -76,6 +76,7 @@ bool ExtractAndVerifyPackageZip(
     std::string_view expectedEntryDll,
     std::vector<ExtractedFile>& outFiles,
     std::string& outError,
-    const ExtractLimits& limits = {});
+    const ExtractLimits& limits = {},
+    std::string* outManifestJson = nullptr);
 
 } // namespace GakuMarket::Zip

@@ -28,6 +28,7 @@ struct AppearanceInfo {
 struct HostHooks {
     std::function<std::wstring()> assetsDir;
     std::function<AppearanceInfo()> appearance;
+    std::function<std::string()> language;
     std::function<HostBuildSnapshot()> getHostBuildInfo;
     std::function<std::vector<LocalPluginInfo>()> getLocalPlugins;
     std::function<bool(const std::string& dllFilename, bool enabled, std::string& outError)> setPluginEnabled;
@@ -134,6 +135,7 @@ private:
     void EnqueueJob(const std::string& jobId, const std::string& kind, std::function<void(std::string& outMsg, bool& outOk)> fn);
 
     void RefreshHostBannerLocked();
+    std::string ResolveHostLanguage() const;
     std::string BuildSnapshotJson();
     std::string BuildAppearanceJson() const;
 
@@ -172,6 +174,7 @@ private:
 
     std::string lastStateJson_;
     std::string lastAppearanceJson_;
+    std::string lastHostLanguage_;
 
     std::mutex workerMutex_;
     std::condition_variable workerCv_;

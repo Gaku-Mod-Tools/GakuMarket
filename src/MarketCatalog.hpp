@@ -22,11 +22,14 @@ inline constexpr const char* kWithdrawnFeedUrl =
 inline constexpr const char* kTaggedSnapshotUrl =
     "https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/dist/tagged.json";
 
-// Manifest validation & parsing
+// Manifest validation, serialization & persistence
 bool ParseManifestJsonText(
     const std::string& jsonText,
     PluginManifest& outManifest,
     std::string& outError);
+std::string SerializeManifestJsonText(const PluginManifest& manifest);
+bool SaveManifest(const std::filesystem::path& dataRoot, const PluginManifest& manifest, std::string& outError);
+void SyncCatalogManifests(const std::filesystem::path& dataRoot, const std::vector<CatalogEntry>& entries);
 
 // Parses feed JSON (official.json, curated.json, custom-feed, or dist/tagged.json).
 // IMPORTANT: authoritativeTier is ALWAYS enforced; remote JSON cannot self-elevate trust tier.

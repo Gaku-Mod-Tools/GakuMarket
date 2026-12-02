@@ -633,13 +633,71 @@ void TestBridgeAndStagingEndToEnd() {
     const auto dataRoot = localRoot / L"PluginData" / L"gaku.market";
     std::filesystem::create_directories(dataRoot / L"receipts");
 
-    // Build a signed official plugin ZIP
+    // 1. Verify host language hook + OnUiTick emits language.changed, ignores settings.update language,
+    //    and initial seed catalog manifests are synced to manifests/
+    std::string hostLang = "zh-TW";
+    std::vector<std::pair<std::string, json>> emittedEvents;
+    struct SinkState {
+        std::vector<std::pair<std::string, json>>* events;
+    } sinkState{&emittedEvents};
+
+    {
+        MockHttpTransport langMockHttp;
+        GakuMarket::WebPanel::HostHooks langHooks;
+        langHooks.localRoot = localRoot;
+        langHooks.dataRoot = dataRoot;
+        langHooks.assetsDir = []() { return std::wstring(L"C:\\fake\\GakuMarket.UI"); };
+        langHooks.language = [&]() { return hostLang; };
+        GakuMarket::WebPanel::Bridge langBridge(langMockHttp, std::move(langHooks), true);
+        CHECK(std::filesystem::exists(dataRoot / L"manifests" / L"gakuloader.core.json"));
+        CHECK(std::filesystem::exists(dataRoot / L"manifests" / L"gaku.market.json"));
+        langBridge.SetEventSink([](void* ud, const char* evtJson) {
+            auto* st = static_cast<SinkState*>(ud);
+            const auto doc = json::parse(evtJson);
+            st->events->emplace_back(doc.value("name", ""), doc["payload"]);
+        }, &sinkState);
+        langBridge.OnShow();
+        langBridge.OnUiTick();
+
+        const auto st0 = json::parse(langBridge.HandleMessageForTest(
+            R"({"v":1,"type":"request","id":100,"method":"state.get","params":{}})"));
+        CHECK(st0["result"]["settings"]["language"] == "zh-TW");
+
+        // settings.update attempting to mutate language must NOT override host language
+        langBridge.HandleMessageForTest(
+            R"({"v":1,"type":"request","id":101,"method":"settings.update","params":{"language":"en"}})");
+        const auto st1 = json::parse(langBridge.HandleMessageForTest(
+            R"({"v":1,"type":"request","id":102,"method":"state.get","params":{}})"));
+        CHECK(st1["result"]["settings"]["language"] == "zh-TW");
+
+        emittedEvents.clear();
+        hostLang = "ja";
+        langBridge.OnUiTick();
+        bool sawLangChanged = false;
+        bool sawStateChanged = false;
+        for (const auto& [name, payload] : emittedEvents) {
+            if (name == "language.changed" && payload.value("language", "") == "ja") sawLangChanged = true;
+            if (name == "state.changed" && payload["settings"]["language"] == "ja") sawStateChanged = true;
+        }
+        CHECK(sawLangChanged);
+        CHECK(sawStateChanged);
+    }
+
+    // 3. Build a signed official plugin ZIP and curated ZIP (with embedded gakuloader-plugin.json)
     ZipBuildEntry dll;
     dll.name = "GakuTestOfficial.dll";
     dll.rawData = {'M', 'Z', 'P', 'L', 'U', 'G', 'I', 'N'};
+    ZipBuildEntry embeddedManifest;
+    embeddedManifest.name = "gakuloader-plugin.json";
+    const std::string embeddedManifestStr =
+        R"({"schema":"gakuloader-plugin/1","id":"gaku.curated-test","kind":"plugin","systemPlugin":false,"name":"Curated Test","summary":"Embedded summary","authors":["chihya72"],"maintainers":["crested-ezios"],"license":"MIT","links":{"repository":"https://github.com/org/curated"},"install":{"layout":"plugins-root","entryDll":"GakuTestOfficial.dll"}})";
+    embeddedManifest.rawData.assign(embeddedManifestStr.begin(), embeddedManifestStr.end());
+
     const auto zipBytes = BuildZipBytes({dll});
+    const auto curatedZipBytes = BuildZipBytes({dll, embeddedManifest});
     const std::string dllSha = GakuMarket::Crypto::ComputeSha256Hex(dll.rawData.data(), dll.rawData.size());
     const std::string zipSha = GakuMarket::Crypto::ComputeSha256Hex(zipBytes.data(), zipBytes.size());
+    const std::string curatedZipSha = GakuMarket::Crypto::ComputeSha256Hex(curatedZipBytes.data(), curatedZipBytes.size());
 
     // Note: use our test key vector? No, StagePackageInstallOrUpdate uses kOfficialReleasePublicKeyBase64 for Official system-plugin.
     // For end-to-end staging test without the private signing key of kOfficialReleasePublicKeyBase64, test Curated plugin staging
@@ -682,7 +740,7 @@ void TestBridgeAndStagingEndToEnd() {
             "releases": [{
               "version": "1.0.0",
               "downloadUrl": "https://github.com/org/curated/releases/download/v1.0.0/Curated.zip",
-              "sha256": ")" + zipSha + R"("
+              "sha256": ")" + curatedZipSha + R"("
             }]
           }]
         })",
@@ -722,7 +780,7 @@ void TestBridgeAndStagingEndToEnd() {
         200, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==", ""
     };
     mockHttp.routes["https://github.com/org/curated/releases/download/v1.0.0/Curated.zip"] = {
-        200, std::string(zipBytes.begin(), zipBytes.end()), ""
+        200, std::string(curatedZipBytes.begin(), curatedZipBytes.end()), ""
     };
 
     uint32_t bannerPending = 0;
@@ -799,6 +857,15 @@ void TestBridgeAndStagingEndToEnd() {
     CHECK(op["receiptTargetRelPath"] == "PluginData/gaku.market/receipts/gaku.curated-test.json");
     CHECK(op["receiptPayloadRelPath"] == "receipt.json");
     CHECK(op["iniPluginEnable"]["dllFilename"] == "GakuTestOfficial.dll");
+
+    // Verify embedded gakuloader-plugin.json (including maintainers) was persisted to manifests/
+    std::string persistedManifestText;
+    CHECK(GakuMarket::Utils::ReadTextFile(dataRoot / L"manifests" / L"gaku.curated-test.json", persistedManifestText, err));
+    const json persistedManifest = json::parse(persistedManifestText);
+    CHECK(persistedManifest["schema"] == "gakuloader-plugin/1");
+    CHECK(persistedManifest["authors"] == json::array({"chihya72"}));
+    CHECK(persistedManifest["maintainers"] == json::array({"crested-ezios"}));
+    CHECK(std::filesystem::exists(dataRoot / L"manifests" / L"someone.cool.json"));
 
     // 5. Feed CRUD + settings + arm + applyNow
     CHECK(json::parse(bridge.HandleMessageForTest(

@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { t } from '@/i18n'
-import type { MarketSnapshot, ProxyMode, UiLanguage } from '@/protocol'
+import type { MarketSnapshot, ProxyMode } from '@/protocol'
 import { marketStore } from '@/store'
 
 export function SettingsView({ snapshot }: { snapshot: MarketSnapshot }) {
@@ -44,43 +44,27 @@ export function SettingsView({ snapshot }: { snapshot: MarketSnapshot }) {
 
   return (
     <div className="space-y-4">
-      {/* Language & Network Settings */}
+      {/* Network Settings */}
       <Card>
         <CardHeader className="pb-2">
           <CardTitle className="text-gaku-md">{t(lang, 'networkTitle')}</CardTitle>
           <CardDescription>{t(lang, 'patSecurityNote')}</CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
-          <div className="grid gap-3 sm:grid-cols-2">
-            <label className="space-y-1 text-gaku-xs">
-              <span className="block text-muted-foreground">{t(lang, 'languageLabel')}</span>
-              <select
-                className="h-gaku-control w-full rounded-md border border-input bg-background px-2.5 text-gaku-sm"
-                value={lang}
-                onChange={(e) => void marketStore.updateSettings({ language: e.target.value as UiLanguage })}
-                data-testid="language-select"
-              >
-                <option value="zh-CN">简体中文 (zh-CN)</option>
-                <option value="en">English (en)</option>
-                <option value="ja">日本語 (ja)</option>
-              </select>
-            </label>
-
-            <label className="space-y-1 text-gaku-xs">
-              <span className="block text-muted-foreground">{t(lang, 'proxyModeLabel')}</span>
-              <select
-                className="h-gaku-control w-full rounded-md border border-input bg-background px-2.5 text-gaku-sm"
-                value={proxyMode}
-                onChange={(e) => setProxyMode(e.target.value as ProxyMode)}
-                data-testid="proxy-mode-select"
-              >
-                <option value="system">System Proxy</option>
-                <option value="direct">Direct (No Proxy)</option>
-                <option value="http">HTTP Proxy</option>
-                <option value="socks5">SOCKS5 Proxy</option>
-              </select>
-            </label>
-          </div>
+          <label className="block space-y-1 text-gaku-xs">
+            <span className="block text-muted-foreground">{t(lang, 'proxyModeLabel')}</span>
+            <select
+              className="h-gaku-control w-full rounded-md border border-input bg-background px-2.5 text-gaku-sm"
+              value={proxyMode}
+              onChange={(e) => setProxyMode(e.target.value as ProxyMode)}
+              data-testid="proxy-mode-select"
+            >
+              <option value="system">System Proxy</option>
+              <option value="direct">Direct (No Proxy)</option>
+              <option value="http">HTTP Proxy</option>
+              <option value="socks5">SOCKS5 Proxy</option>
+            </select>
+          </label>
 
           {(proxyMode === 'http' || proxyMode === 'socks5') && (
             <div className="grid gap-3 sm:grid-cols-3">

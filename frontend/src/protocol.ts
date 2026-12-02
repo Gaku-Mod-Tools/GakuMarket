@@ -3,7 +3,7 @@ import type { RequestOptions } from '@/bridge/protocol'
 export type TrustTier = 'official' | 'curated' | 'custom-feed' | 'github-discovered' | 'local-manual'
 export type ReleaseChannel = 'stable' | 'prerelease'
 export type ProxyMode = 'system' | 'direct' | 'http' | 'socks5'
-export type UiLanguage = 'zh-CN' | 'en' | 'ja'
+export type UiLanguage = 'zh-CN' | 'zh-TW' | 'en' | 'ja'
 
 export interface ReleaseAssetInfo {
   version: string
@@ -55,6 +55,7 @@ export interface CatalogEntry {
   summary: string
   localizedSummaries: Record<string, string>
   authors: string[]
+  maintainers: string[]
   license: string
   categories: string[]
   tags: string[]
@@ -281,7 +282,7 @@ export type MarketMethods = {
   'feeds.update': { params: { id: string; name?: string; url?: string; enabled?: boolean; expectedSha256?: string }; result: Record<string, never> }
   'feeds.remove': { params: { id: string }; result: Record<string, never> }
   'settings.update': {
-    params: Partial<Omit<MarketSettings, 'hasGithubPat'>> & { githubPat?: string; clearGithubPat?: boolean }
+    params: Partial<Omit<MarketSettings, 'hasGithubPat' | 'language'>> & { githubPat?: string; clearGithubPat?: boolean }
     result: Record<string, never>
   }
   'link.open': { params: { url: string }; result: Record<string, never> }
@@ -290,6 +291,7 @@ export type MarketMethods = {
 export type MarketEvents = {
   'state.changed': MarketSnapshot
   'appearance.changed': MarketAppearance
+  'language.changed': { language: UiLanguage }
   'job.completed': { jobId: string; kind: string; ok: boolean; message: string }
   'bridge.closed': { reason: string }
 }

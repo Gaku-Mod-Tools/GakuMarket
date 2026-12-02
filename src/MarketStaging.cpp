@@ -183,7 +183,6 @@ bool StagePackageInstallOrUpdate(
     bool isAutoStaged,
     StagedOpSummary& outStaged,
     std::string& outError) {
-    (void)dataRoot;
     outStaged = {};
     outError.clear();
 
@@ -256,13 +255,16 @@ bool StagePackageInstallOrUpdate(
 
     // 3. Extract & validate ZIP archive safely
     std::vector<Zip::ExtractedFile> extractedFiles;
+    std::string embeddedManifestJson;
     if (!Zip::ExtractAndVerifyPackageZip(
             zipPath,
             payloadDir,
             entry.manifest.kind,
             entry.manifest.install.entryDll,
             extractedFiles,
-            outError)) {
+            outError,
+            Zip::ExtractLimits{},
+            &embeddedManifestJson)) {
         cleanupOnFail();
         return false;
     }
@@ -318,6 +320,21 @@ bool StagePackageInstallOrUpdate(
     if (!Utils::WriteTextAtomic(payloadDir / L"receipt.json", receiptText, outError)) {
         cleanupOnFail();
         return false;
+    }
+
+    // 5b. Persist validated gakuloader-plugin.json manifest to PluginData/gaku.market/manifests/<plugin-id>.json
+    if (!dataRoot.empty()) {
+        PluginManifest manifestToSave = entry.manifest;
+        if (!embeddedManifestJson.empty()) {
+            PluginManifest parsedEmbedded;
+            std::string parseErr;
+            if (Catalog::ParseManifestJsonText(embeddedManifestJson, parsedEmbedded, parseErr) &&
+                parsedEmbedded.id == entry.manifest.id) {
+                manifestToSave = std::move(parsedEmbedded);
+            }
+        }
+        std::string manifestErr;
+        Catalog::SaveManifest(dataRoot, manifestToSave, manifestErr);
     }
 
     // 6. Compute obsolete files to remove if updating from an existing receipt

@@ -91,7 +91,6 @@ struct PackagePreference {
 };
 
 struct MarketConfig {
-    std::string language{"zh-CN"};
     ProxyMode proxyMode{ProxyMode::System};
     std::string proxyHost;
     uint16_t proxyPort{7890};
@@ -131,6 +130,7 @@ struct ManifestInstallConfig {
     std::string entryDll;
     std::vector<std::string> auxiliaryDlls;
     std::vector<std::string> preservePaths;
+    std::vector<std::string> allowlist;
 };
 
 struct PluginManifest {
@@ -143,6 +143,7 @@ struct PluginManifest {
     std::string summary;
     std::map<std::string, std::string> localizedSummaries;
     std::vector<std::string> authors;
+    std::vector<std::string> maintainers;
     std::string license;
     std::vector<std::string> categories;
     std::vector<std::string> tags;

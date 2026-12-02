@@ -38,6 +38,7 @@ export function DetailModal({
 
   const readmeText =
     entry.readmeByLang?.[readmeLang] ??
+    (readmeLang === 'zh-TW' ? entry.readmeByLang?.['zh-CN'] : undefined) ??
     entry.readmeByLang?.default ??
     entry.readmeByLang?.en ??
     entry.readmeByLang?.['zh-CN'] ??
@@ -62,7 +63,12 @@ export function DetailModal({
               {entry.unreviewed && <Badge variant="warning">{t(lang, 'unreviewedBadge')}</Badge>}
             </div>
             <p className="mt-0.5 font-mono text-gaku-xs text-muted-foreground">
-              {entry.id} · {entry.authors.join(', ')} {entry.license ? `· ${entry.license}` : ''}
+              {entry.id}
+              {entry.authors.length > 0 ? ` · ${t(lang, 'authorsLabel')}: ${entry.authors.join(', ')}` : ''}
+              {entry.maintainers && entry.maintainers.length > 0
+                ? ` · ${t(lang, 'maintainersLabel')}: ${entry.maintainers.join(', ')}`
+                : ''}
+              {entry.license ? ` · ${entry.license}` : ''}
             </p>
           </div>
           <Button type="button" variant="ghost" size="sm" onClick={() => marketStore.closeDetail()} data-testid="close-detail-btn">
@@ -309,7 +315,7 @@ export function DetailModal({
               </div>
               {docTab === 'readme' && (
                 <div className="flex gap-1">
-                  {(['zh-CN', 'en', 'ja'] as UiLanguage[]).map((l) => (
+                  {(['zh-CN', 'zh-TW', 'en', 'ja'] as UiLanguage[]).map((l) => (
                     <Button
                       key={l}
                       type="button"

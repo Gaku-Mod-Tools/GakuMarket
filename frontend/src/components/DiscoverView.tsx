@@ -50,6 +50,7 @@ export function DiscoverView({ snapshot }: { snapshot: MarketSnapshot }) {
         name.includes(q) ||
         sum.includes(q) ||
         entry.authors.some((a) => a.toLowerCase().includes(q)) ||
+        (entry.maintainers ?? []).some((m) => m.toLowerCase().includes(q)) ||
         entry.tags.some((tg) => tg.toLowerCase().includes(q))
       )
     })

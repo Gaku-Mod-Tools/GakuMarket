@@ -12,12 +12,12 @@ import {
   RiUploadCloud2Fill,
 } from '@remixicon/react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { DetailModal } from '@/components/DetailModal'
 import { DiscoverView } from '@/components/DiscoverView'
 import { InstalledView } from '@/components/InstalledView'
 import { SettingsView } from '@/components/SettingsView'
+import { cn } from '@/lib/utils'
 import { useMarketAppearanceEffect, useMarketTextInputBridge } from './hooks'
 import { t } from './i18n'
 import { marketStore, useMarketStore } from './store'
@@ -89,17 +89,7 @@ export default function App() {
             <RiStore2Fill className="size-5" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-gaku-lg font-semibold leading-tight">{t(lang, 'appTitle')}</h1>
-              <Badge variant="outline" className="font-mono text-gaku-micro">
-                Loader v{snapshot.host.loaderVersion}
-              </Badge>
-              {pendingCount > 0 && (
-                <Badge variant="warning" data-testid="header-pending-badge">
-                  {pendingCount} {t(lang, 'stagedBadge')}
-                </Badge>
-              )}
-            </div>
+            <h1 className="text-gaku-lg font-semibold leading-tight">{t(lang, 'appTitle')}</h1>
             <p className="text-gaku-xs text-muted-foreground">{t(lang, 'appSubtitle')}</p>
           </div>
         </div>
@@ -124,6 +114,19 @@ export default function App() {
           >
             <RiUploadCloud2Fill className="size-4" />
             {t(lang, 'tabInstalled')}
+            {pendingCount > 0 && (
+              <span
+                className={cn(
+                  'ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 font-mono text-gaku-micro font-semibold',
+                  activeTab === 'installed'
+                    ? 'bg-primary-foreground/20 text-primary-foreground'
+                    : 'bg-warning/20 text-warning',
+                )}
+                data-testid="tab-installed-pending-badge"
+              >
+                {pendingCount}
+              </span>
+            )}
           </Button>
           <Button
             type="button"

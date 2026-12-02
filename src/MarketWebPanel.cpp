@@ -57,6 +57,7 @@ json SerializeCatalogEntry(const CatalogEntry& e, bool includeDocs) {
     j["summary"] = e.manifest.summary;
     j["localizedSummaries"] = e.manifest.localizedSummaries;
     j["authors"] = e.manifest.authors;
+    j["maintainers"] = e.manifest.maintainers;
     j["license"] = e.manifest.license;
     j["categories"] = e.manifest.categories;
     j["tags"] = e.manifest.tags;
@@ -190,6 +191,7 @@ Bridge::Bridge(Network::IHttpTransport& transport, HostHooks hooks, bool syncWor
     autoStageHistory_ = Catalog::LoadAutoStageHistory(hooks_.dataRoot);
     auto seeds = Catalog::BuildOfficialSeedItems();
     catalog_ = Catalog::MergeCatalogSources(seeds, {});
+    Catalog::SyncCatalogManifests(hooks_.dataRoot, catalog_);
 
     if (!syncWorkerForTest_) {
         StartWorkerIfNeeded();
@@ -358,6 +360,7 @@ void Bridge::OnShutdown() {
     baselinePending_ = true;
     lastStateJson_.clear();
     lastAppearanceJson_.clear();
+    lastHostLanguage_.clear();
 }
 
 void Bridge::Invalidate() {
@@ -381,6 +384,16 @@ void Bridge::Emit(const std::string& name, const std::string& payloadJson) {
         ",\"seq\":" + std::to_string(++seq_) +
         ",\"sid\":" + std::to_string(sessionId_) + "}";
     sink_(sinkUserData_, evt.c_str());
+}
+
+std::string Bridge::ResolveHostLanguage() const {
+    if (hooks_.language) {
+        const std::string lang = hooks_.language();
+        if (lang == "en" || lang == "zh-CN" || lang == "zh-TW" || lang == "ja") {
+            return lang;
+        }
+    }
+    return "zh-CN";
 }
 
 std::string Bridge::BuildAppearanceJson() const {
@@ -515,7 +528,7 @@ std::string Bridge::BuildSnapshotJson() {
         {"updaterPath", hostInfo.updaterPath}
     };
     doc["settings"] = {
-        {"language", config_.language},
+        {"language", ResolveHostLanguage()},
         {"proxyMode", ProxyModeToString(config_.proxyMode)},
         {"proxyHost", config_.proxyHost},
         {"proxyPort", config_.proxyPort},
@@ -690,7 +703,7 @@ CmdResult Bridge::Dispatch(const std::string& method, const std::string& paramsJ
         }
         if (!hasFound) return CmdResult::Err("not_found", "Package not found: " + pkgId);
 
-        const std::string useLang = lang.empty() ? cfgCopy.language : lang;
+        const std::string useLang = lang.empty() ? ResolveHostLanguage() : lang;
         if (found.readmeByLang.empty() || found.changelog.empty()) {
             Catalog::FetchEntryDocs(transport_, cfgCopy, hooks_.dataRoot, found, useLang);
             std::lock_guard<std::mutex> lock(stateMutex_);
@@ -1059,9 +1072,6 @@ CmdResult Bridge::Dispatch(const std::string& method, const std::string& paramsJ
     }
     if (method == "settings.update") {
         std::lock_guard<std::mutex> lock(stateMutex_);
-        if (params.contains("language") && params["language"].is_string()) {
-            config_.language = params["language"].get<std::string>();
-        }
         if (params.contains("proxyMode") && params["proxyMode"].is_string()) {
             config_.proxyMode = ProxyModeFromString(params["proxyMode"].get<std::string>());
         }
@@ -1144,7 +1154,15 @@ void Bridge::Tick() {
         lastAppearanceJson_ = appJson;
         Emit("appearance.changed", appJson);
     }
-    if (baseline || dirty) {
+
+    const std::string curLang = ResolveHostLanguage();
+    const bool langChanged = (!lastHostLanguage_.empty() && curLang != lastHostLanguage_);
+    if (baseline || langChanged) {
+        lastHostLanguage_ = curLang;
+        Emit("language.changed", json({{"language", curLang}}).dump());
+    }
+
+    if (baseline || dirty || langChanged) {
         const std::string stateJson = BuildSnapshotJson();
         if (baseline || stateJson != lastStateJson_) {
             lastStateJson_ = stateJson;

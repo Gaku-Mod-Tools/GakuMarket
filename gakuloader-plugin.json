@@ -9,15 +9,17 @@
     "en": "GakuMarket Plugin Marketplace",
     "ja": "GakuMarket プラグインマーケット"
   },
-  "summary": "Official GakuLoader plugin marketplace and self-update manager.",
+  "summary": "Official GakuLoader plugin marketplace and atomic self-update manager.",
   "localizedSummaries": {
-    "zh-CN": "GakuLoader 官方系统插件：提供插件发现、多级来源可信度校验、依赖解析与原子自更新管理。",
-    "en": "Official GakuLoader system plugin for plugin discovery, trust verification, dependency resolution, and atomic self-updates.",
-    "ja": "GakuLoader 公式システムプラグイン：プラグイン検索、信頼性検証、依存関係解決、およびアトミック自動更新管理を提供します。"
+    "zh-CN": "GakuLoader 官方插件市场与原子自更新管理插件。",
+    "zh-TW": "GakuLoader 官方外掛市集與原子自更新管理外掛。",
+    "en": "Official GakuLoader plugin marketplace and atomic self-update manager.",
+    "ja": "GakuLoader 公式プラグインマーケットおよびアトミック自動更新管理プラグイン。"
   },
   "authors": [
-    "GakuLoader Contributors"
+    "crested-ezios"
   ],
+  "maintainers": [],
   "license": "MIT",
   "categories": [
     "system",

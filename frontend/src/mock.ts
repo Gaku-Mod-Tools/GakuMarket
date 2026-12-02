@@ -7,6 +7,7 @@ import type {
   MarketMethodName,
   MarketMethods,
   MarketSnapshot,
+  UiLanguage,
 } from './protocol'
 
 function clone<T>(v: T): T {
@@ -31,7 +32,8 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
           'zh-CN': '原生插件宿主、WebView2 管理面板与原子自更新器。',
           ja: 'ネイティブプラグインホストとアトミック自動更新。',
         },
-        authors: ['GakuLoader Contributors'],
+        authors: ['crested-ezios'],
+        maintainers: [],
         license: 'GPL-3.0-only',
         categories: ['core'],
         tags: ['loader', 'core'],
@@ -103,7 +105,8 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
           'zh-CN': '面向学园偶像大师的动作、表情与舞蹈控制插件。',
           ja: '学マス向けモーション・表情・ダンス制御プラグイン。',
         },
-        authors: ['Gaku-Mod-Tools'],
+        authors: ['crested-ezios'],
+        maintainers: [],
         license: 'MIT',
         categories: ['animation', 'camera'],
         tags: ['dance', 'vmd', 'pose'],
@@ -203,6 +206,7 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
         summary: 'Discovered via gakuloader-plugin topic; awaiting first release.',
         localizedSummaries: { 'zh-CN': '通过 GitHub Topic 自动发现，仓库尚无正式 Release 资产。' },
         authors: ['community-dev'],
+        maintainers: [],
         license: 'MIT',
         categories: ['utility'],
         tags: ['gakuloader-plugin', 'pose'],
@@ -242,6 +246,7 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
         summary: 'Deprecated camera hook plugin.',
         localizedSummaries: { 'zh-CN': '已废弃的高风险旧版相机 Hook 插件。' },
         authors: ['legacy-author'],
+        maintainers: [],
         license: 'MIT',
         categories: ['camera'],
         tags: ['camera'],
@@ -421,6 +426,11 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
   private emit<E extends MarketEventName>(event: E, payload: MarketEvents[E]): void {
     const set = this.handlers.get(event)
     if (set) for (const fn of set) (fn as (p: unknown) => void)(clone(payload))
+  }
+
+  simulateHostLanguageChange(language: UiLanguage): void {
+    this.snapshot.settings.language = language
+    this.emit('language.changed', { language })
   }
 
   async request<M extends MarketMethodName>(
@@ -607,7 +617,6 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
       }
       case 'settings.update': {
         Object.assign(this.snapshot.settings, {
-          ...(p.language !== undefined ? { language: p.language } : {}),
           ...(p.proxyMode !== undefined ? { proxyMode: p.proxyMode } : {}),
           ...(p.proxyHost !== undefined ? { proxyHost: p.proxyHost } : {}),
           ...(p.proxyPort !== undefined ? { proxyPort: p.proxyPort } : {}),

@@ -6,6 +6,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 
+#include "../include/GakuLanguage.h"
 #include "../include/GakuPaths.h"
 #include "../include/GakuPlugin.h"
 #include "../include/GakuPluginManagement.h"
@@ -53,6 +54,8 @@ struct PluginContext {
     GakuLogService log{};
     GakuRuntimeService runtime{};
     GakuAppearanceService appearance{};
+    GakuLanguageServiceV1 languageService{};
+    bool hasLanguageService{false};
     GakuPathsV1 paths{};
     bool hasPaths{false};
     GakuPluginManagementServiceV1 mgmt{};
@@ -127,6 +130,12 @@ GakuStatus Activate(const GakuHostApi* host, void** pluginState) {
     host->queryService(host->hostContext, GAKU_SERVICE_APPEARANCE,
         GAKU_SERVICE_VERSION, sizeof(ctx->appearance), &ctx->appearance);
 
+    if (host->queryService(host->hostContext, GAKU_SERVICE_LANGUAGE,
+            GAKU_LANGUAGE_VERSION, sizeof(ctx->languageService), &ctx->languageService) == GAKU_OK &&
+        ctx->languageService.getLanguage) {
+        ctx->hasLanguageService = true;
+    }
+
     if (host->queryService(host->hostContext, GAKU_SERVICE_PATHS,
             GAKU_PATHS_VERSION, sizeof(ctx->paths), &ctx->paths) == GAKU_OK &&
         ctx->paths.getRoot && ctx->paths.ensureRoot) {
@@ -170,6 +179,7 @@ GakuStatus Activate(const GakuHostApi* host, void** pluginState) {
     std::error_code ec;
     std::filesystem::create_directories(ctx->dataRoot / L"receipts", ec);
     std::filesystem::create_directories(ctx->dataRoot / L"feeds-cache", ec);
+    std::filesystem::create_directories(ctx->dataRoot / L"manifests", ec);
 
     const std::wstring dllDir = GetModuleDirectory();
     if (!dllDir.empty()) {
@@ -194,6 +204,23 @@ GakuStatus Activate(const GakuHostApi* host, void** pluginState) {
             }
         }
         return info;
+    };
+    hooks.language = [rawCtx]() -> std::string {
+        if (rawCtx->hasLanguageService && rawCtx->languageService.getLanguage) {
+            GakuUiLanguageV1 data{};
+            data.abiVersion = GAKU_LANGUAGE_VERSION;
+            data.structSize = sizeof(data);
+            if (rawCtx->languageService.getLanguage(sizeof(data), &data) == GAKU_OK) {
+                switch (data.language) {
+                case GAKU_LANGUAGE_ENGLISH: return "en";
+                case GAKU_LANGUAGE_SIMPLIFIED_CHINESE: return "zh-CN";
+                case GAKU_LANGUAGE_TRADITIONAL_CHINESE: return "zh-TW";
+                case GAKU_LANGUAGE_JAPANESE: return "ja";
+                default: break;
+                }
+            }
+        }
+        return {};
     };
     hooks.getHostBuildInfo = [rawCtx]() {
         GakuMarket::HostBuildSnapshot snap;
@@ -380,7 +407,6 @@ extern "C" GAKU_PLUGIN_EXPORT GakuStatus GakuPlugin_QueryMetadata(
     if (!output) return GAKU_E_INVALID_ARGUMENT;
     if (outputSize < sizeof(GakuPluginMetadataV1)) return GAKU_E_SIZE;
 
-    static const char* const kMaintainers[] = {"GakuLoader Contributors"};
     static const GakuPluginLocalizedTextV1 kLocalizedSummaries[] = {
         {"en", "Official GakuLoader plugin marketplace and atomic self-update manager."},
         {"zh-Hans", "GakuLoader 官方插件市场与原子自更新管理插件。"},
@@ -391,10 +417,10 @@ extern "C" GAKU_PLUGIN_EXPORT GakuStatus GakuPlugin_QueryMetadata(
     const GakuPluginMetadataV1 metadata{
         GAKU_METADATA_ABI_VERSION,
         sizeof(GakuPluginMetadataV1),
-        "GakuLoader Contributors",
-        static_cast<uint32_t>(std::size(kMaintainers)),
+        "crested-ezios",
         0u,
-        kMaintainers,
+        0u,
+        nullptr,
         "",
         "stable",
         "Official GakuLoader plugin marketplace and atomic self-update manager.",

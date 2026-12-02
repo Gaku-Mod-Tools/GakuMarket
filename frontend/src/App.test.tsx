@@ -1,11 +1,21 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it } from 'vitest'
 import App from './App'
 import { MockMarketBridgeClient, setMarketBridge } from './bridge'
+import { cn } from './lib/utils'
 
 describe('GakuMarket UI', () => {
+  let mockBridge: MockMarketBridgeClient
+
   beforeEach(() => {
-    setMarketBridge(new MockMarketBridgeClient())
+    mockBridge = new MockMarketBridgeClient()
+    setMarketBridge(mockBridge)
+  })
+
+  it('preserves text-primary-foreground when merged with custom text-gaku-* font sizes', () => {
+    const merged = cn('bg-primary text-primary-foreground hover:bg-primary/90', 'h-7 px-2.5 text-gaku-xs')
+    expect(merged).toContain('text-primary-foreground')
+    expect(merged).toContain('text-gaku-xs')
   })
 
   it('renders discover catalog with trust badges, withdrawn alert, and disabled no-release button', async () => {
@@ -14,6 +24,11 @@ describe('GakuMarket UI', () => {
     await waitFor(() => {
       expect(screen.getByTestId('catalog-card-gaku.motion')).toBeInTheDocument()
     })
+
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('插件市场')
+    expect(screen.queryByText(/Loader v/)).not.toBeInTheDocument()
+    expect(screen.getByTestId('tab-discover')).toHaveClass('text-primary-foreground', 'text-gaku-xs')
+    expect(screen.getByTestId('install-btn-gaku.motion')).toHaveClass('text-primary-foreground', 'text-gaku-xs')
 
     expect(screen.getByTestId('unreviewed-warning-banner')).toBeInTheDocument()
     expect(screen.getByTestId('withdrawn-alert-legacy.unsafe-cam')).toBeInTheDocument()
@@ -47,7 +62,8 @@ describe('GakuMarket UI', () => {
 
     fireEvent.click(screen.getByTestId('confirm-origin-switch-btn'))
     await waitFor(() => {
-      expect(screen.getByTestId('header-pending-badge')).toBeInTheDocument()
+      expect(screen.queryByTestId('header-pending-badge')).not.toBeInTheDocument()
+      expect(screen.getByTestId('tab-installed-pending-badge')).toHaveTextContent('1')
     })
   })
 
@@ -77,7 +93,7 @@ describe('GakuMarket UI', () => {
     })
   })
 
-  it('supports settings tab with China mirror PAT non-leak note, feeds CRUD, and i18n switch', async () => {
+  it('supports settings tab without language selector, feeds CRUD, and host-driven i18n sync', async () => {
     render(<App />)
 
     await waitFor(() => {
@@ -89,6 +105,7 @@ describe('GakuMarket UI', () => {
       expect(screen.getByTestId('pat-security-note')).toBeInTheDocument()
       expect(screen.getByTestId('custom-feeds-card')).toBeInTheDocument()
     })
+    expect(screen.queryByTestId('language-select')).not.toBeInTheDocument()
 
     fireEvent.change(screen.getByTestId('new-feed-id'), { target: { value: 'custom.test' } })
     fireEvent.change(screen.getByTestId('new-feed-name'), { target: { value: 'Custom Test' } })
@@ -99,15 +116,30 @@ describe('GakuMarket UI', () => {
       expect(screen.getByTestId('remove-feed-custom.test')).toBeInTheDocument()
     })
 
-    // Switch language to English
-    fireEvent.change(screen.getByTestId('language-select'), { target: { value: 'en' } })
+    // Host switches language to Traditional Chinese
+    act(() => {
+      mockBridge.simulateHostLanguageChange('zh-TW')
+    })
     await waitFor(() => {
+      expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('插件市場')
+      expect(screen.getByTestId('tab-discover')).toHaveTextContent('發現插件')
+    })
+
+    // Host switches language to English
+    act(() => {
+      mockBridge.simulateHostLanguageChange('en')
+    })
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Plugin Marketplace')
       expect(screen.getByTestId('tab-discover')).toHaveTextContent('Discover')
     })
 
-    // Switch language to Japanese
-    fireEvent.change(screen.getByTestId('language-select'), { target: { value: 'ja' } })
+    // Host switches language to Japanese
+    act(() => {
+      mockBridge.simulateHostLanguageChange('ja')
+    })
     await waitFor(() => {
+      expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('プラグインマーケット')
       expect(screen.getByTestId('tab-discover')).toHaveTextContent('プラグイン検索')
     })
   })

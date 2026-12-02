@@ -637,9 +637,11 @@ bool ExtractAndVerifyPackageZip(
     std::string_view expectedEntryDll,
     std::vector<ExtractedFile>& outFiles,
     std::string& outError,
-    const ExtractLimits& limits) {
+    const ExtractLimits& limits,
+    std::string* outManifestJson) {
     outFiles.clear();
     outError.clear();
+    if (outManifestJson) outManifestJson->clear();
 
     std::ifstream in(zipPath, std::ios::binary);
     if (!in) {
@@ -709,8 +711,12 @@ bool ExtractAndVerifyPackageZip(
 
         // Metadata/signature files inside ZIP are checked/skipped from target binary writes
         // unless they are non-root metadata. Root SHA256SUMS.* and gakuloader-plugin.json
-        // are not copied into plugins/ as runtime DLLs, except we can store gakuloader-plugin.json
-        // check if needed. Note: GakuLoader packages also keep LICENSE / THIRD_PARTY_NOTICES.md.
+        // are not copied into plugins/ as runtime DLLs, except we capture gakuloader-plugin.json
+        // when requested so the caller can validate & persist it.
+        if (outManifestJson && outManifestJson->empty() &&
+            Utils::IEqualsAscii(entry.normalizedName, "gakuloader-plugin.json")) {
+            outManifestJson->assign(reinterpret_cast<const char*>(plain.data()), plain.size());
+        }
         if (packageKind != "loader" && IsZipMetadataHelperFile(entry.normalizedName)) {
             continue;
         }

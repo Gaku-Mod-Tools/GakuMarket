@@ -176,6 +176,13 @@ bool ValidateManifestObj(const json& obj, PluginManifest& m, std::string& outErr
             if (a.is_string()) m.authors.push_back(a.get<std::string>());
         }
     }
+    if (obj.contains("maintainers") && obj["maintainers"].is_array()) {
+        for (const auto& mt : obj["maintainers"]) {
+            if (mt.is_string() && !mt.get_ref<const std::string&>().empty()) {
+                m.maintainers.push_back(mt.get<std::string>());
+            }
+        }
+    }
     m.license = obj.value("license", "");
     if (obj.contains("categories") && obj["categories"].is_array()) {
         for (const auto& c : obj["categories"]) {
@@ -193,6 +200,10 @@ bool ValidateManifestObj(const json& obj, PluginManifest& m, std::string& outErr
         m.repositoryUrl = l.value("repository", "");
         m.issuesUrl = l.value("issues", "");
         m.homepageUrl = l.value("homepage", "");
+    } else {
+        m.repositoryUrl = obj.value("repository", "");
+        m.issuesUrl = obj.value("issues", "");
+        m.homepageUrl = obj.value("homepage", "");
     }
     if (obj.contains("compatibility") && obj["compatibility"].is_object()) {
         const auto& c = obj["compatibility"];
@@ -250,6 +261,11 @@ bool ValidateManifestObj(const json& obj, PluginManifest& m, std::string& outErr
             if (p.is_string()) m.install.preservePaths.push_back(p.get<std::string>());
         }
     }
+    if (inst.contains("allowlist") && inst["allowlist"].is_array()) {
+        for (const auto& a : inst["allowlist"]) {
+            if (a.is_string()) m.install.allowlist.push_back(a.get<std::string>());
+        }
+    }
     return true;
 }
 
@@ -305,6 +321,96 @@ bool ParseManifestJsonText(
     } catch (const std::exception& e) {
         outError = std::string("Invalid manifest JSON: ") + e.what();
         return false;
+    }
+}
+
+std::string SerializeManifestJsonText(const PluginManifest& m) {
+    json doc;
+    doc["schema"] = m.schema.empty() ? "gakuloader-plugin/1" : m.schema;
+    doc["id"] = m.id;
+    doc["kind"] = m.kind;
+    doc["systemPlugin"] = m.systemPlugin;
+    doc["name"] = m.name;
+    if (!m.localizedNames.empty()) doc["localizedNames"] = m.localizedNames;
+    doc["summary"] = m.summary;
+    if (!m.localizedSummaries.empty()) doc["localizedSummaries"] = m.localizedSummaries;
+    doc["authors"] = m.authors;
+    doc["maintainers"] = m.maintainers;
+    doc["license"] = m.license;
+    if (!m.categories.empty()) doc["categories"] = m.categories;
+    if (!m.tags.empty()) doc["tags"] = m.tags;
+    if (!m.icon.empty()) doc["icon"] = m.icon;
+
+    json links = json::object();
+    if (!m.repositoryUrl.empty()) links["repository"] = m.repositoryUrl;
+    if (!m.issuesUrl.empty()) links["issues"] = m.issuesUrl;
+    if (!m.homepageUrl.empty()) links["homepage"] = m.homepageUrl;
+    if (!links.empty()) doc["links"] = std::move(links);
+
+    json compat;
+    compat["abiVersion"] = m.abiVersion ? m.abiVersion : 1u;
+    if (!m.minLoaderVersion.empty()) compat["minLoaderVersion"] = m.minLoaderVersion;
+    doc["compatibility"] = std::move(compat);
+
+    json deps = json::array();
+    for (const auto& d : m.dependencies) {
+        deps.push_back({{"id", d.id}, {"versionRange", d.versionRange}, {"kind", d.kind}});
+    }
+    doc["dependencies"] = std::move(deps);
+
+    json confs = json::array();
+    for (const auto& c : m.conflicts) {
+        confs.push_back({{"id", c.id}, {"versionRange", c.versionRange}, {"reason", c.reason}});
+    }
+    doc["conflicts"] = std::move(confs);
+
+    json rel;
+    rel["provider"] = m.release.provider.empty() ? "github-releases" : m.release.provider;
+    if (!m.release.assetPattern.empty()) rel["assetPattern"] = m.release.assetPattern;
+    if (!m.release.prereleaseAssetPattern.empty()) rel["prereleaseAssetPattern"] = m.release.prereleaseAssetPattern;
+    if (!m.release.checksumAsset.empty()) rel["checksumAsset"] = m.release.checksumAsset;
+    if (!m.release.signatureAsset.empty()) rel["signatureAsset"] = m.release.signatureAsset;
+    doc["release"] = std::move(rel);
+
+    json inst;
+    inst["layout"] = m.install.layout.empty()
+        ? (m.kind == "loader" ? "game-root-allowlist" : "plugins-root")
+        : m.install.layout;
+    if (m.kind == "loader") {
+        if (!m.install.allowlist.empty()) {
+            inst["allowlist"] = m.install.allowlist;
+        }
+        if (!m.install.entryDll.empty()) {
+            inst["entryDll"] = m.install.entryDll;
+        }
+    } else {
+        inst["entryDll"] = m.install.entryDll;
+        inst["auxiliaryDlls"] = m.install.auxiliaryDlls;
+        inst["preservePaths"] = m.install.preservePaths;
+    }
+    doc["install"] = std::move(inst);
+
+    return doc.dump(2) + "\n";
+}
+
+bool SaveManifest(const std::filesystem::path& dataRoot, const PluginManifest& manifest, std::string& outError) {
+    if (dataRoot.empty()) {
+        outError = "dataRoot is empty";
+        return false;
+    }
+    if (!Utils::IsValidPluginId(manifest.id)) {
+        outError = "Invalid plugin id for manifest persistence: " + manifest.id;
+        return false;
+    }
+    const auto path = dataRoot / L"manifests" / Utils::Utf8ToWide(manifest.id + ".json");
+    return Utils::WriteTextAtomic(path, SerializeManifestJsonText(manifest), outError);
+}
+
+void SyncCatalogManifests(const std::filesystem::path& dataRoot, const std::vector<CatalogEntry>& entries) {
+    if (dataRoot.empty()) return;
+    std::string err;
+    for (const auto& entry : entries) {
+        SaveManifest(dataRoot, entry.manifest, err);
     }
 }
 
@@ -827,7 +933,6 @@ bool LoadConfig(const std::filesystem::path& dataRoot, MarketConfig& outConfig) 
     try {
         const json doc = json::parse(text);
         if (!doc.is_object()) return false;
-        outConfig.language = doc.value("language", "zh-CN");
         outConfig.proxyMode = ProxyModeFromString(doc.value("proxyMode", "system"));
         outConfig.proxyHost = doc.value("proxyHost", "");
         outConfig.proxyPort = static_cast<uint16_t>(doc.value("proxyPort", 7890));
@@ -873,7 +978,6 @@ bool LoadConfig(const std::filesystem::path& dataRoot, MarketConfig& outConfig) 
 bool SaveConfig(const std::filesystem::path& dataRoot, const MarketConfig& config, std::string& outError) {
     json doc;
     doc["schema"] = "gaku.market.config/1";
-    doc["language"] = config.language;
     doc["proxyMode"] = ProxyModeToString(config.proxyMode);
     doc["proxyHost"] = config.proxyHost;
     doc["proxyPort"] = config.proxyPort;
@@ -1062,12 +1166,15 @@ std::vector<std::pair<PluginManifest, ProvenanceSource>> BuildOfficialSeedItems(
         loader.systemPlugin = true;
         loader.name = "GakuLoader";
         loader.localizedNames["zh-CN"] = "GakuLoader 核心加载器";
+        loader.localizedNames["zh-TW"] = "GakuLoader 核心載入器";
         loader.localizedNames["en"] = "GakuLoader Core";
         loader.localizedNames["ja"] = "GakuLoader コアローダー";
         loader.summary = "Native plugin host, WebView2 shell, and atomic self-updater for Gakumas.";
         loader.localizedSummaries["zh-CN"] = "面向学园偶像大师的原生插件宿主、WebView2 管理面板与原子自更新框架。";
+        loader.localizedSummaries["zh-TW"] = "面向學園偶像大師的原生外掛宿主、WebView2 管理面板與原子自更新框架。";
         loader.localizedSummaries["ja"] = "学園アイドルマスター向けのネイティブプラグインホストおよび自動更新フレームワーク。";
-        loader.authors = {"GakuLoader Contributors"};
+        loader.authors = {"crested-ezios"};
+        loader.maintainers = {};
         loader.license = "GPL-3.0-only";
         loader.categories = {"core"};
         loader.tags = {"loader", "core", "gakuloader"};
@@ -1075,6 +1182,15 @@ std::vector<std::pair<PluginManifest, ProvenanceSource>> BuildOfficialSeedItems(
         loader.issuesUrl = "https://github.com/Gaku-Mod-Tools/GakuLoader/issues";
         loader.release.assetPattern = "GakuLoader-*-win-x64.zip";
         loader.install.layout = "game-root-allowlist";
+        loader.install.allowlist = {
+            "version.dll",
+            "WebView2Loader.dll",
+            "LICENSE",
+            "THIRD_PARTY_NOTICES.md",
+            "LICENSES/*",
+            "deps/*",
+            "GakuLoader/tools/GakuUpdater.exe",
+        };
 
         ProvenanceSource src;
         src.tier = TrustTier::Official;
@@ -1093,12 +1209,16 @@ std::vector<std::pair<PluginManifest, ProvenanceSource>> BuildOfficialSeedItems(
         market.systemPlugin = true;
         market.name = "GakuMarket";
         market.localizedNames["zh-CN"] = "GakuMarket 插件市场";
+        market.localizedNames["zh-TW"] = "GakuMarket 外掛市集";
         market.localizedNames["en"] = "GakuMarket Plugin Marketplace";
         market.localizedNames["ja"] = "GakuMarket プラグインマーケット";
-        market.summary = "Official GakuLoader plugin marketplace and self-update manager.";
-        market.localizedSummaries["zh-CN"] = "GakuLoader 官方系统插件：提供插件发现、可信度校验、依赖解析与原子自更新管理。";
-        market.localizedSummaries["ja"] = "GakuLoader 公式システムプラグイン：プラグイン検索、信頼性検証、依存関係解決、自動更新管理。";
-        market.authors = {"GakuLoader Contributors"};
+        market.summary = "Official GakuLoader plugin marketplace and atomic self-update manager.";
+        market.localizedSummaries["zh-CN"] = "GakuLoader 官方插件市场与原子自更新管理插件。";
+        market.localizedSummaries["zh-TW"] = "GakuLoader 官方外掛市集與原子自更新管理外掛。";
+        market.localizedSummaries["en"] = "Official GakuLoader plugin marketplace and atomic self-update manager.";
+        market.localizedSummaries["ja"] = "GakuLoader 公式プラグインマーケットおよびアトミック自動更新管理プラグイン。";
+        market.authors = {"crested-ezios"};
+        market.maintainers = {};
         market.license = "MIT";
         market.categories = {"system", "management"};
         market.tags = {"marketplace", "updater", "system-plugin"};
@@ -1271,6 +1391,7 @@ RefreshResult RefreshCatalogFromNetwork(
     }
 
     result.entries = MergeCatalogSources(items, withdrawnMap);
+    SyncCatalogManifests(dataRoot, result.entries);
     return result;
 }
 
@@ -1299,6 +1420,8 @@ void FetchEntryDocs(
         static constexpr LangCandidate kCandidates[] = {
             {"zh-CN", "README.zh-CN.md"},
             {"zh-CN", "README.zh.md"},
+            {"zh-TW", "README.zh-TW.md"},
+            {"zh-TW", "README.zh-Hant.md"},
             {"ja", "README.ja.md"},
             {"en", "README.en.md"},
             {"default", "README.md"},
