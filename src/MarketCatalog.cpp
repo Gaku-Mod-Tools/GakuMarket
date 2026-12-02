@@ -98,13 +98,20 @@ std::vector<ReleaseAssetInfo> ParseGithubReleasesArray(
             } else if (!manifest.release.signatureAsset.empty() && aName == manifest.release.signatureAsset) {
                 sigUrl = aUrl;
             }
+            const auto containsAio = [](std::string_view text) {
+                return Utils::ToLowerAscii(text).find("all-in-one") != std::string::npos;
+            };
             const bool isZip = aName.size() > 4 &&
                 Utils::IEqualsAscii(aName.substr(aName.size() - 4), ".zip");
             if (isZip && (pattern.empty() || WildcardMatchAscii(pattern, aName))) {
-                if (zipUrl.empty()) {
+                const bool patternWantsAio = containsAio(pattern);
+                const bool prevIsAio = !zipName.empty() && containsAio(zipName);
+                const bool candIsAio = containsAio(aName);
+                if (zipUrl.empty() || (!patternWantsAio && prevIsAio && !candIsAio)) {
                     zipUrl = aUrl;
                     zipName = aName;
                     zipSize = asset.value("size", uint64_t{0});
+                    zipDigest.clear();
                     std::string digest = asset.value("digest", "");
                     if (Utils::StartsWithAsciiIgnoreCase(digest, "sha256:")) {
                         zipDigest = Utils::ToLowerAscii(digest.substr(7));
