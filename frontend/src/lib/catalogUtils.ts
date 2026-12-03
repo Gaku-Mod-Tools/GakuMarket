@@ -1,5 +1,12 @@
-import { pickLocalizedText, t } from '@/i18n'
-import type { CatalogEntry, CatalogSortMode, InstallReceipt, UiLanguage } from '@/protocol'
+import { pickLocalizedText, t, tf } from '@/i18n'
+import type {
+  CatalogEntry,
+  CatalogSortMode,
+  InstallReceipt,
+  LocalPluginInfo,
+  MarketSnapshot,
+  UiLanguage,
+} from '@/protocol'
 
 export function normalizeRepoFullName(repoOrUrl?: string): string {
   if (!repoOrUrl) return ''
@@ -119,4 +126,135 @@ export function sortCatalogEntries(
     return nameA.localeCompare(nameB, lang)
   })
   return out
+}
+
+function parseSemVerCore(ver?: string): [number, number, number] | null {
+  if (!ver) return null
+  const clean = ver.trim().replace(/^v/i, '').split(/[+-]/)[0]
+  const parts = clean.split('.')
+  if (parts.length < 2) return null
+  const nums = [Number(parts[0]), Number(parts[1]), Number(parts[2] ?? '0')]
+  if (nums.some((n) => !Number.isInteger(n) || n < 0)) return null
+  return [nums[0], nums[1], nums[2]]
+}
+
+function compareSemVerCore(a: [number, number, number], b: [number, number, number]): number {
+  for (let i = 0; i < 3; i++) {
+    if (a[i] !== b[i]) return a[i] > b[i] ? 1 : -1
+  }
+  return 0
+}
+
+function satisfiesSimpleRange(version: string, range?: string): boolean {
+  if (!range || range.trim() === '' || range.trim() === '*') return true
+  const cur = parseSemVerCore(version)
+  if (!cur) return true
+  const branches = range.split('||')
+  for (const branch of branches) {
+    const tokens = branch.trim().split(/\s+/).filter(Boolean)
+    if (tokens.length === 0) continue
+    let ok = true
+    for (const tok of tokens) {
+      if (tok === '*') continue
+      const m = /^(>=|<=|!=|>|<|=|~|\^)?(.+)$/.exec(tok)
+      if (!m) continue
+      const op = m[1] || '='
+      const target = parseSemVerCore(m[2])
+      if (!target) continue
+      const cmp = compareSemVerCore(cur, target)
+      if (op === '>=' && cmp < 0) ok = false
+      else if (op === '<=' && cmp > 0) ok = false
+      else if (op === '>' && cmp <= 0) ok = false
+      else if (op === '<' && cmp >= 0) ok = false
+      else if (op === '!=' && cmp === 0) ok = false
+      else if (op === '=' && cmp !== 0) ok = false
+      else if ((op === '^' || op === '~') && cmp < 0) ok = false
+    }
+    if (ok) return true
+  }
+  return false
+}
+
+export interface EntryCompatibilityVerdict {
+  status: 'compatible' | 'conflict'
+  source: 'registry' | 'manifest'
+  tooltip: string
+}
+
+export function resolveEntryCompatibility(
+  entry: CatalogEntry,
+  snapshot: MarketSnapshot,
+  lang: UiLanguage,
+): EntryCompatibilityVerdict {
+  const compat = entry.compatibility
+  const source: 'registry' | 'manifest' = compat?.source === 'registry' ? 'registry' : 'manifest'
+  const minLoader = compat?.minLoaderVersion || entry.minLoaderVersion
+  const conflicts = source === 'registry' ? (compat?.conflicts ?? []) : (compat?.conflicts ?? entry.conflicts)
+
+  const installedIds = new Set<string>()
+  for (const lp of snapshot.localPlugins) {
+    if (lp.pluginId) installedIds.add(lp.pluginId.toLowerCase())
+  }
+  for (const id of Object.keys(snapshot.receipts)) {
+    installedIds.add(id.toLowerCase())
+  }
+
+  const reasons: string[] = []
+
+  if (minLoader && snapshot.host.loaderVersion && !satisfiesSimpleRange(snapshot.host.loaderVersion, minLoader)) {
+    reasons.push(tf(lang, 'compatHostMismatch', { required: minLoader, current: snapshot.host.loaderVersion }))
+  }
+  if (compat?.abiVersion && snapshot.host.pluginAbiVersion && compat.abiVersion !== snapshot.host.pluginAbiVersion) {
+    reasons.push(`ABI v${compat.abiVersion} != v${snapshot.host.pluginAbiVersion}`)
+  }
+  for (const c of conflicts) {
+    if (!c.id || c.id.toLowerCase() === entry.id.toLowerCase()) continue
+    if (installedIds.has(c.id.toLowerCase())) {
+      reasons.push(tf(lang, 'compatPluginConflict', { target: c.id, reason: c.reason || '' }))
+    }
+  }
+
+  const hasConflict = compat?.status === 'conflict' || reasons.length > 0
+  let detail = reasons.join('; ')
+  if (!detail && compat?.localizedNotes) {
+    detail = pickLocalizedText(compat.note || '', compat.localizedNotes, lang)
+  }
+  if (!detail && compat?.note) {
+    detail = compat.note
+  }
+  if (!detail) {
+    if (hasConflict && conflicts.length > 0) {
+      detail = conflicts.map((c) => (c.reason ? `${c.id}: ${c.reason}` : c.id)).join('; ')
+    } else {
+      detail =
+        source === 'registry'
+          ? t(lang, 'compatDefaultNoConflict')
+          : t(lang, 'compatFallbackManifestDefault')
+    }
+  }
+
+  return {
+    status: hasConflict ? 'conflict' : 'compatible',
+    source,
+    tooltip:
+      source === 'registry'
+        ? tf(lang, 'compatBasisRegistry', { detail })
+        : tf(lang, 'compatBasisManifest', { detail }),
+  }
+}
+
+export function findCatalogMatchForLocal(
+  lp: LocalPluginInfo,
+  catalog: CatalogEntry[],
+  receipt?: InstallReceipt,
+): CatalogEntry | undefined {
+  if (!lp.pluginId) return undefined
+  const recRepo = normalizeRepoFullName(receipt?.repoFullName || receipt?.repositoryUrl)
+  if (recRepo) {
+    const exact = catalog.find(
+      (c) => c.id === lp.pluginId && normalizeRepoFullName(c.repoFullName || c.repositoryUrl) === recRepo,
+    )
+    if (exact) return exact
+  }
+  return catalog.find((c) => c.id === lp.pluginId)
 }

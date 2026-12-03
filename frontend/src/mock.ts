@@ -51,6 +51,15 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
   readonly kind = 'mock' as const
   private readonly handlers = new Map<MarketEventName, Set<(payload: never) => void>>()
   private snapshot: MarketSnapshot
+  private detailDelayMs = 0
+  private detailTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private fetchedLangsByEntry = new Map<string, Set<string>>()
+  public cancelledDetailRequests: string[] = []
+  public requestedDetailLangs: string[] = []
+
+  setDetailDelayMs(ms: number): void {
+    this.detailDelayMs = ms
+  }
 
   constructor(initial?: Partial<MarketSnapshot>) {
     const catalog: CatalogEntry[] = [
@@ -103,6 +112,19 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
         latestReleaseAtUtc: '2026-12-01T10:00:00Z',
         effectiveUpdatedAtUtc: '2026-12-01T10:00:00Z',
         withdrawn: { withdrawn: false, reason: '', replacementId: '', severity: 'high' },
+        compatibility: {
+          source: 'registry',
+          status: 'compatible',
+          abiVersion: 1,
+          conflicts: [],
+          note: 'Verified compatible with ABI v1 plugins.',
+          localizedNotes: {
+            'zh-CN': '已通过社区兼容性表核验，与当前 ABI v1 插件兼容。',
+            'zh-TW': '已通過社群相容性表核驗，與目前 ABI v1 外掛相容。',
+            en: 'Verified compatible by the Registry compatibility matrix.',
+            ja: 'レジストリ互換性表で互換性を確認済みです。',
+          },
+        },
         allSources: [
           {
             tier: 'official',
@@ -143,6 +165,7 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
           'zh-CN': '# GakuLoader\n\n提供安全的原生插件加载、WebView2 面板宿主与退出期原子更新。',
           en: '# GakuLoader\n\nNative plugin host and Ed25519-verified atomic self-updater.',
           ja: '# GakuLoader\n\nネイティブプラグインホストと自動更新機構。',
+          default: '# GakuLoader\n\n提供安全的原生插件加载、WebView2 面板宿主与退出期原子更新。',
         },
         changelog: '## v1.3.0\n- Added `gakuloader.plugin-management/v1`\n- Added `GakuUpdater.exe`',
       },
@@ -195,6 +218,12 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
         latestReleaseAtUtc: '2026-11-28T08:00:00Z',
         effectiveUpdatedAtUtc: '2026-11-29T08:00:00Z',
         withdrawn: { withdrawn: false, reason: '', replacementId: '', severity: 'high' },
+        compatibility: {
+          source: 'manifest',
+          minLoaderVersion: '>=1.2.0',
+          abiVersion: 1,
+          conflicts: [],
+        },
         allSources: [
           {
             tier: 'curated',
@@ -309,6 +338,19 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
         pushedAtUtc: '2026-12-01T05:00:00Z',
         effectiveUpdatedAtUtc: '2026-12-01T05:00:00Z',
         withdrawn: { withdrawn: false, reason: '', replacementId: '', severity: 'high' },
+        compatibility: {
+          source: 'registry',
+          status: 'compatible',
+          abiVersion: 1,
+          conflicts: [],
+          note: 'Verified compatible with ABI v1 plugins.',
+          localizedNotes: {
+            'zh-CN': '已通过社区兼容性表核验，与当前 ABI v1 插件兼容。',
+            'zh-TW': '已通過社群相容性表核驗，與目前 ABI v1 外掛相容。',
+            en: 'Verified compatible by the Registry compatibility matrix.',
+            ja: 'レジストリ互換性表で互換性を確認済みです。',
+          },
+        },
         allSources: [
           {
             tier: 'github-discovered',
@@ -330,9 +372,9 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
         kind: 'plugin',
         systemPlugin: false,
         name: 'Legacy Unsafe Camera',
-        localizedNames: { 'zh-CN': '旧版相机插件 (已下架)' },
+        localizedNames: { 'zh-CN': '旧版相机插件' },
         summary: 'Deprecated camera hook plugin.',
-        localizedSummaries: { 'zh-CN': '已废弃的高风险旧版相机 Hook 插件。' },
+        localizedSummaries: { 'zh-CN': '存在相机 Hook 冲突的旧版相机插件。' },
         authors: ['legacy-author'],
         maintainers: [],
         license: 'MIT',
@@ -357,10 +399,30 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
         latestReleaseAtUtc: '2026-10-01T00:00:00Z',
         effectiveUpdatedAtUtc: '2026-10-01T00:00:00Z',
         withdrawn: {
-          withdrawn: true,
-          reason: 'Conflicts with GakuLoader Camera Authority and causes IL2CPP crashes.',
-          replacementId: 'gaku.motion',
+          withdrawn: false,
+          reason: '',
+          replacementId: '',
           severity: 'high',
+        },
+        compatibility: {
+          source: 'registry',
+          status: 'conflict',
+          minLoaderVersion: '>=1.0.0',
+          abiVersion: 1,
+          conflicts: [
+            {
+              id: 'gakuloader.core',
+              versionRange: '*',
+              reason: 'Conflicts with GakuLoader Camera Authority',
+            },
+          ],
+          note: 'Conflicts with GakuLoader Camera Authority.',
+          localizedNotes: {
+            'zh-CN': '与 GakuLoader Camera Authority 存在已知冲突。',
+            'zh-TW': '與 GakuLoader Camera Authority 存在已知衝突。',
+            en: 'Known conflict with GakuLoader Camera Authority.',
+            ja: 'GakuLoader Camera Authority との既知の競合があります。',
+          },
         },
         allSources: [],
         releases: [
@@ -559,7 +621,56 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
             (c) => c.id === p.packageId && (!repoHint || (c.repoFullName ?? '').toLowerCase() === repoHint),
           ) ?? this.snapshot.catalog.find((c) => c.id === p.packageId)
         if (!entry) throw new Error('Not found')
-        return clone(entry) as MarketMethods[M]['result']
+        const requestId = (p.requestId as string) || 'mock-detail-1'
+        const reqLang = (p.lang as string) || this.snapshot.settings.language
+        this.requestedDetailLangs.push(reqLang)
+        if (this.detailDelayMs > 0) {
+          const entryKey = entry.entryKey || entry.id
+          const fetchedSet = this.fetchedLangsByEntry.get(entryKey) ?? new Set<string>()
+          this.fetchedLangsByEntry.set(entryKey, fetchedSet)
+          const buildScopedEntry = () => {
+            const fullEntry = clone(entry)
+            const scopedReadmes: Record<string, string> = {}
+            for (const k of fetchedSet) {
+              if (entry.readmeByLang?.[k]) scopedReadmes[k] = entry.readmeByLang[k]
+            }
+            fullEntry.readmeByLang = scopedReadmes
+            fullEntry.attemptedReadmeLangs = Array.from(fetchedSet)
+            return fullEntry
+          }
+          const baseEntry = buildScopedEntry()
+          const timer = setTimeout(() => {
+            this.detailTimers.delete(requestId)
+            fetchedSet.add(reqLang)
+            fetchedSet.add('default')
+            this.emit('detail.loaded', {
+              requestId,
+              packageId: entry.id,
+              repoFullName: entry.repoFullName,
+              lang: reqLang,
+              entry: buildScopedEntry(),
+            })
+          }, this.detailDelayMs)
+          this.detailTimers.set(requestId, timer)
+          return { requestId, loading: true, entry: baseEntry } as MarketMethods[M]['result']
+        }
+        const fullEntry = clone(entry)
+        fullEntry.attemptedReadmeLangs = Array.from(
+          new Set([...(fullEntry.attemptedReadmeLangs ?? []), reqLang, 'default']),
+        )
+        return { requestId, loading: false, entry: fullEntry } as MarketMethods[M]['result']
+      }
+      case 'catalog.cancelDetail': {
+        const reqId = typeof p.requestId === 'string' ? p.requestId : ''
+        this.cancelledDetailRequests.push(reqId)
+        if (reqId && this.detailTimers.has(reqId)) {
+          clearTimeout(this.detailTimers.get(reqId)!)
+          this.detailTimers.delete(reqId)
+        } else if (!reqId) {
+          for (const t of this.detailTimers.values()) clearTimeout(t)
+          this.detailTimers.clear()
+        }
+        return { cancelled: true } as MarketMethods[M]['result']
       }
       case 'package.planInstall': {
         const repoHint = typeof p.repoFullName === 'string' ? p.repoFullName.toLowerCase() : ''
@@ -769,6 +880,8 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
   }
 
   close(): void {
+    for (const t of this.detailTimers.values()) clearTimeout(t)
+    this.detailTimers.clear()
     this.handlers.clear()
   }
 }

@@ -71,6 +71,7 @@ inline constexpr const char* kSupportedMethods[] = {
     "state.get",
     "catalog.refresh",
     "catalog.getDetail",
+    "catalog.cancelDetail",
     "package.planInstall",
     "package.install",
     "package.uninstall",
@@ -125,6 +126,12 @@ private:
         std::string message;
     };
 
+    struct PendingDetailEvent {
+        std::string requestId;
+        std::string eventName;
+        std::string payloadJson;
+    };
+
     static uint64_t NextSessionId();
     std::string DispatchRequest(const char* requestJson);
     CmdResult Dispatch(const std::string& method, const std::string& paramsJson);
@@ -133,6 +140,11 @@ private:
     void StopWorker();
     void WorkerLoop();
     void EnqueueJob(const std::string& jobId, const std::string& kind, std::function<void(std::string& outMsg, bool& outOk)> fn);
+
+    void StartDocWorkerIfNeeded();
+    void StopDocWorker();
+    void DocWorkerLoop();
+    void CancelActiveDoc(const std::string& onlyRequestId = "");
 
     void RefreshHostBannerLocked();
     std::string ResolveHostLanguage() const;
@@ -171,6 +183,7 @@ private:
     bool busy_{false};
     std::string activeJobKind_;
     std::vector<PendingJobNotice> pendingNotices_;
+    std::vector<PendingDetailEvent> pendingDetailEvents_;
 
     std::string lastStateJson_;
     std::string lastAppearanceJson_;
@@ -181,6 +194,14 @@ private:
     bool workerStop_{false};
     std::deque<std::function<void()>> workerQueue_;
     std::thread workerThread_;
+
+    std::mutex docMutex_;
+    std::condition_variable docCv_;
+    bool docStop_{false};
+    std::deque<std::function<void()>> docQueue_;
+    std::thread docThread_;
+    std::shared_ptr<Network::CancelToken> activeDocCancel_;
+    std::string activeDocRequestId_;
 };
 
 } // namespace GakuMarket::WebPanel

@@ -12,6 +12,7 @@ import {
 } from '@remixicon/react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
+import { TooltipProvider } from '@/components/ui/tooltip'
 import { DetailModal } from '@/components/DetailModal'
 import { DiscoverView } from '@/components/DiscoverView'
 import { InstalledView } from '@/components/InstalledView'
@@ -31,6 +32,8 @@ export default function App() {
   const notice = useMarketStore((s) => s.notice)
   const snapshot = useMarketStore((s) => s.snapshot)
   const selectedDetail = useMarketStore((s) => s.selectedDetail)
+  const detailLoading = useMarketStore((s) => s.detailLoading)
+  const detailError = useMarketStore((s) => s.detailError)
   const activePlan = useMarketStore((s) => s.activePlan)
   const appearance = useMarketStore((s) => s.appearance)
   const supportedMethods = useMarketStore((s) => s.supportedMethods)
@@ -72,7 +75,8 @@ export default function App() {
   const pendingCount = snapshot.stagedOperations.length
 
   return (
-    <div className="flex h-full min-h-full w-full flex-col overflow-hidden bg-background text-foreground">
+    <TooltipProvider delayDuration={150}>
+      <div className="flex h-full min-h-full w-full flex-col overflow-hidden bg-background text-foreground">
       {bridgeKind === 'mock' && (
         <Alert variant="warning" className="rounded-none border-x-0 border-t-0 py-1.5" data-testid="mock-banner">
           <RiFlaskFill className="size-4" />
@@ -159,8 +163,15 @@ export default function App() {
       </main>
 
       {selectedDetail && (
-        <DetailModal entry={selectedDetail} snapshot={snapshot} plan={activePlan} />
+        <DetailModal
+          entry={selectedDetail}
+          snapshot={snapshot}
+          plan={activePlan}
+          loading={detailLoading}
+          loadError={detailError}
+        />
       )}
-    </div>
+      </div>
+    </TooltipProvider>
   )
 }

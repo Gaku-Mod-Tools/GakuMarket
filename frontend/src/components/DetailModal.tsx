@@ -6,6 +6,7 @@ import {
   RiDownload2Fill,
   RiExternalLinkLine,
   RiGitBranchLine,
+  RiLoader4Fill,
   RiStarLine,
 } from '@remixicon/react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -13,9 +14,10 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Separator } from '@/components/ui/separator'
-import { pickLocalizedText, t, tierLabel } from '@/i18n'
+import { Skeleton } from '@/components/ui/skeleton'
+import { pickLocalizedText, t, tf, tierLabel } from '@/i18n'
 import { formatCardVersion, matchesInstalledReceipt } from '@/lib/catalogUtils'
-import type { CatalogEntry, InstallPlan, MarketSnapshot, ReleaseChannel, UiLanguage } from '@/protocol'
+import type { CatalogEntry, InstallPlan, MarketSnapshot, ReleaseChannel } from '@/protocol'
 import { marketStore } from '@/store'
 import { isDarkAppearanceTheme, PluginIcon } from './PluginIcon'
 import { ChannelReviewBadges, TrustBadge } from './TrustBadge'
@@ -24,18 +26,39 @@ export function DetailModal({
   entry,
   snapshot,
   plan,
+  loading = false,
+  loadError = null,
 }: {
   entry: CatalogEntry
   snapshot: MarketSnapshot
   plan: InstallPlan | null
+  loading?: boolean
+  loadError?: string | null
 }) {
   const lang = snapshot.settings.language
   const pref = snapshot.packagePrefs[entry.id]
   const receipt = snapshot.receipts[entry.id]
   const [docTab, setDocTab] = React.useState<'readme' | 'changelog'>('readme')
-  const [readmeLang, setReadmeLang] = React.useState<UiLanguage>(lang)
   const [channel, setChannel] = React.useState<ReleaseChannel>(pref?.channel ?? snapshot.settings.defaultChannel)
   const [pinnedVersion, setPinnedVersion] = React.useState<string>(pref?.pinnedVersion ?? '')
+
+  React.useEffect(() => {
+    setDocTab('readme')
+  }, [entry.id, entry.repoFullName])
+
+  React.useEffect(() => {
+    void marketStore.fetchDetailLang(lang)
+  }, [lang])
+
+  React.useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        marketStore.closeDetail()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   const displayName = pickLocalizedText(entry.name, entry.localizedNames, lang)
   const displaySummary = pickLocalizedText(entry.summary, entry.localizedSummaries, lang)
@@ -43,13 +66,19 @@ export function DetailModal({
   const isSameRepoInstalled = entry.id === 'gakuloader.core' || matchesInstalledReceipt(entry, receipt)
   const hasConflictingInstall = Boolean(receipt && !matchesInstalledReceipt(entry, receipt))
 
+  const exactReadme = entry.readmeByLang?.[lang]
   const readmeText =
-    entry.readmeByLang?.[readmeLang] ??
-    (readmeLang === 'zh-TW' ? entry.readmeByLang?.['zh-CN'] : undefined) ??
+    exactReadme ??
     entry.readmeByLang?.default ??
     entry.readmeByLang?.en ??
     entry.readmeByLang?.['zh-CN'] ??
     displaySummary
+  const isFallbackReadme =
+    !loading &&
+    docTab === 'readme' &&
+    !exactReadme &&
+    Boolean(entry.readmeByLang?.default) &&
+    Boolean(entry.attemptedReadmeLangs?.includes(lang))
 
   const channelReleases = entry.releases.filter((r) => channel === 'prerelease' || !r.prerelease)
 
@@ -59,8 +88,23 @@ export function DetailModal({
       role="dialog"
       aria-modal="true"
       data-testid="detail-modal"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          marketStore.closeDetail()
+        }
+      }}
     >
-      <div className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-md border bg-card text-card-foreground shadow-lg">
+      <div className="relative flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-md border bg-card text-card-foreground shadow-lg">
+        {loading && (
+          <div
+            className="absolute inset-x-0 top-0 z-10 h-0.5 overflow-hidden bg-muted"
+            role="progressbar"
+            aria-label={t(lang, 'loadingDocs')}
+            data-testid="detail-progress-bar"
+          >
+            <div className="animate-gaku-progress h-full w-1/3 bg-primary" />
+          </div>
+        )}
         {/* Header */}
         <div className="flex items-start justify-between gap-3 border-b px-5 py-3.5">
           <div className="flex min-w-0 items-start gap-3">
@@ -78,17 +122,29 @@ export function DetailModal({
                 <ChannelReviewBadges
                   channel={entry.distributionChannel}
                   reviewStatus={entry.reviewStatus}
+                  entry={entry}
+                  snapshot={snapshot}
                   lang={lang}
                 />
               </div>
-              <p className="mt-0.5 font-mono text-gaku-xs text-muted-foreground">
-                {entry.id}
+              <p className="mt-0.5 text-gaku-xs text-muted-foreground">
+                <span className="font-mono">{entry.id}</span>
                 {entry.authors.length > 0 ? ` · ${t(lang, 'authorsLabel')}: ${entry.authors.join(', ')}` : ''}
                 {entry.maintainers && entry.maintainers.length > 0
                   ? ` · ${t(lang, 'maintainersLabel')}: ${entry.maintainers.join(', ')}`
                   : ''}
-                {entry.license ? ` · ${entry.license}` : ''}
-                {typeof entry.stars === 'number' && entry.stars > 0 ? ` · ★ ${entry.stars}` : ''}
+                {entry.license && (
+                  <>
+                    {' · '}
+                    <span className="font-mono">{entry.license}</span>
+                  </>
+                )}
+                {typeof entry.stars === 'number' && entry.stars > 0 && (
+                  <>
+                    {' · ★ '}
+                    <span className="font-mono tabular-nums">{entry.stars}</span>
+                  </>
+                )}
               </p>
             </div>
           </div>
@@ -100,21 +156,6 @@ export function DetailModal({
 
         {/* Body */}
         <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4 text-gaku-sm">
-          {entry.withdrawn.withdrawn && (
-            <Alert variant="destructive">
-              <RiAlertFill className="mt-0.5 size-4 shrink-0" />
-              <AlertDescription>
-                <div className="font-semibold">{t(lang, 'withdrawnAlert')}</div>
-                <div>{entry.withdrawn.reason}</div>
-                {entry.withdrawn.replacementId && (
-                  <div className="mt-1">
-                    {t(lang, 'replacementLabel')}: <span className="font-mono">{entry.withdrawn.replacementId}</span>
-                  </div>
-                )}
-              </AlertDescription>
-            </Alert>
-          )}
-
           {/* Channel / Version / Install actions */}
           <div className="flex flex-wrap items-end gap-3 rounded-md border bg-muted/30 p-3">
             <div className="space-y-1 text-gaku-xs">
@@ -188,7 +229,7 @@ export function DetailModal({
               <Button
                 type="button"
                 size="sm"
-                disabled={entry.withdrawn.withdrawn || !entry.hasRelease}
+                disabled={!entry.hasRelease}
                 onClick={() =>
                   void marketStore.planInstall(entry.id, {
                     repoFullName: entry.repoFullName,
@@ -272,10 +313,13 @@ export function DetailModal({
                 <>
                   <ul className="space-y-1 text-gaku-xs">
                     {plan.steps.map((s) => (
-                      <li key={s.packageId} className="flex items-center gap-2 font-mono">
+                      <li key={s.packageId} className="flex items-center gap-2">
                         <RiCheckFill className="size-3.5 text-success" />
                         <span>
-                          {s.packageId} → v{s.targetVersion} (
+                          <span className="font-mono">
+                            {s.packageId} → v{s.targetVersion}
+                          </span>{' '}
+                          (
                           {s.isDependency
                             ? t(lang, 'stepDependency')
                             : s.isUpdate
@@ -364,10 +408,20 @@ export function DetailModal({
                 </div>
               )}
               {(entry.effectiveUpdatedAtUtc || entry.addedAtUtc) && (
-                <div className="font-mono text-muted-foreground">
-                  {entry.effectiveUpdatedAtUtc ? `${t(lang, 'updatedAtLabel')}: ${entry.effectiveUpdatedAtUtc}` : ''}
+                <div className="text-muted-foreground">
+                  {entry.effectiveUpdatedAtUtc && (
+                    <>
+                      {t(lang, 'updatedAtLabel')}:{' '}
+                      <span className="font-mono tabular-nums">{entry.effectiveUpdatedAtUtc}</span>
+                    </>
+                  )}
                   {entry.effectiveUpdatedAtUtc && entry.addedAtUtc ? ' · ' : ''}
-                  {entry.addedAtUtc ? `${t(lang, 'addedAtLabel')}: ${entry.addedAtUtc}` : ''}
+                  {entry.addedAtUtc && (
+                    <>
+                      {t(lang, 'addedAtLabel')}:{' '}
+                      <span className="font-mono tabular-nums">{entry.addedAtUtc}</span>
+                    </>
+                  )}
                 </div>
               )}
             </div>
@@ -412,13 +466,14 @@ export function DetailModal({
             {receipt && (
               <div className="rounded border bg-muted/30 px-3 py-2 text-gaku-xs">
                 <span className="text-muted-foreground">{t(lang, 'pinnedOriginLabel')}: </span>
-                <span className="font-mono">
+                <span>
                   {tierLabel(lang, receipt.originTier)}
-                  {receipt.repoFullName
-                    ? ` (${receipt.repoFullName})`
-                    : receipt.originFeedId && receipt.originFeedId !== 'official'
-                      ? ` (${receipt.originFeedId})`
-                      : ''}
+                  {(receipt.repoFullName || (receipt.originFeedId && receipt.originFeedId !== 'official')) && (
+                    <span className="font-mono">
+                      {' '}
+                      ({receipt.repoFullName || receipt.originFeedId})
+                    </span>
+                  )}
                 </span>
               </div>
             )}
@@ -491,26 +546,47 @@ export function DetailModal({
                   {t(lang, 'changelogTab')}
                 </Button>
               </div>
-              {docTab === 'readme' && (
-                <div className="flex gap-1">
-                  {(['zh-CN', 'zh-TW', 'en', 'ja'] as UiLanguage[]).map((l) => (
-                    <Button
-                      key={l}
-                      type="button"
-                      size="sm"
-                      variant={readmeLang === l ? 'secondary' : 'ghost'}
-                      onClick={() => setReadmeLang(l)}
-                      data-testid={`readme-lang-${l}`}
-                    >
-                      {l}
-                    </Button>
-                  ))}
-                </div>
-              )}
             </div>
-            <pre className="max-h-60 overflow-y-auto whitespace-pre-wrap rounded border bg-background p-3 font-sans text-gaku-xs leading-relaxed">
-              {docTab === 'readme' ? readmeText : entry.changelog || t(lang, 'noChangelog')}
-            </pre>
+            {loading ? (
+              <div
+                className="space-y-2.5 rounded border bg-background p-3"
+                data-testid="detail-docs-loading"
+              >
+                <div className="flex items-center gap-2 text-gaku-xs text-muted-foreground">
+                  <RiLoader4Fill className="size-3.5 animate-spin text-primary" />
+                  <span>{t(lang, 'loadingDocs')}</span>
+                </div>
+                <Skeleton className="h-4 w-2/5" />
+                <Skeleton className="h-3 w-full" />
+                <Skeleton className="h-3 w-11/12" />
+                <Skeleton className="h-3 w-4/5" />
+              </div>
+            ) : (
+              <>
+                {loadError && (
+                  <Alert variant="destructive" className="py-2" data-testid="detail-load-error">
+                    <RiAlertFill className="size-4" />
+                    <AlertDescription className="text-gaku-xs">
+                      {t(lang, 'detailLoadFailed')}: {loadError}
+                    </AlertDescription>
+                  </Alert>
+                )}
+                {isFallbackReadme && (
+                  <div
+                    className="rounded border bg-muted/40 px-2.5 py-1.5 text-gaku-xs text-muted-foreground"
+                    data-testid="readme-fallback-notice"
+                  >
+                    {tf(lang, 'readmeFallbackNotice', { lang })}
+                  </div>
+                )}
+                <pre
+                  className="max-h-60 overflow-y-auto whitespace-pre-wrap rounded border bg-background p-3 font-sans text-gaku-xs leading-relaxed"
+                  data-testid="detail-docs-content"
+                >
+                  {docTab === 'readme' ? readmeText : entry.changelog || t(lang, 'noChangelog')}
+                </pre>
+              </>
+            )}
           </div>
         </div>
       </div>

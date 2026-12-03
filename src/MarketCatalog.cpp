@@ -48,6 +48,17 @@ std::string ExtractRepoFullNameFromUrl(std::string_view url) {
     return std::string(rest.substr(0, s1)) + "/" + std::string(repo);
 }
 
+std::string NormalizeReadmeLangKey(std::string_view raw) {
+    const std::string lower = Utils::ToLowerAscii(Utils::TrimAsciiView(raw));
+    if (lower.empty()) return {};
+    if (lower == "zh-cn" || lower == "zh-hans" || lower == "zh" || lower == "zh_cn") return "zh-CN";
+    if (lower == "zh-tw" || lower == "zh-hant" || lower == "zh-hk" || lower == "zh_tw") return "zh-TW";
+    if (lower == "ja" || lower == "ja-jp") return "ja";
+    if (lower == "en" || lower == "en-us" || lower == "en-gb") return "en";
+    if (lower == "default") return "default";
+    return std::string(Utils::TrimAsciiView(raw));
+}
+
 std::string NormalizeRepoKey(std::string_view repoFullName, std::string_view repositoryUrl) {
     std::string raw(repoFullName);
     if (raw.empty() && !repositoryUrl.empty()) {
@@ -252,6 +263,17 @@ bool ValidateManifestObj(const json& obj, PluginManifest& m, std::string& outErr
             if (v.is_string()) m.localizedSummaries[k] = v.get<std::string>();
         }
     }
+    if (obj.contains("localizedReadmes") && obj["localizedReadmes"].is_object()) {
+        for (const auto& [k, v] : obj["localizedReadmes"].items()) {
+            if (!v.is_string()) continue;
+            const std::string normKey = NormalizeReadmeLangKey(k);
+            const std::string relPath = v.get<std::string>();
+            std::string pathErr;
+            if (!normKey.empty() && Utils::ValidateSafeRelativePath(relPath, pathErr)) {
+                m.localizedReadmes[normKey] = relPath;
+            }
+        }
+    }
     m.version = obj.value("version", "");
     if (!m.version.empty() && (m.version.front() == 'v' || m.version.front() == 'V')) {
         m.version.erase(m.version.begin());
@@ -429,6 +451,7 @@ std::string SerializeManifestJsonText(const PluginManifest& m) {
     if (!m.localizedNames.empty()) doc["localizedNames"] = m.localizedNames;
     doc["summary"] = m.summary;
     if (!m.localizedSummaries.empty()) doc["localizedSummaries"] = m.localizedSummaries;
+    if (!m.localizedReadmes.empty()) doc["localizedReadmes"] = m.localizedReadmes;
     if (!m.version.empty()) doc["version"] = m.version;
     doc["authors"] = m.authors;
     doc["maintainers"] = m.maintainers;
@@ -708,9 +731,67 @@ bool ParseWithdrawnJsonText(
     }
 }
 
+bool ParseCompatibilityJsonText(
+    const std::string& jsonText,
+    std::unordered_map<std::string, CompatibilityInfo>& outCompatibility,
+    std::string& outError) {
+    outCompatibility.clear();
+    outError.clear();
+    try {
+        const json doc = json::parse(jsonText);
+        if (!doc.is_object()) {
+            outError = "compatibility.json must be an object";
+            return false;
+        }
+        const json* arr = nullptr;
+        if (doc.contains("entries") && doc["entries"].is_array()) arr = &doc["entries"];
+        else if (doc.contains("packages") && doc["packages"].is_array()) arr = &doc["packages"];
+        if (!arr) return true;
+
+        for (const auto& item : *arr) {
+            if (!item.is_object()) continue;
+            const std::string id = item.value("id", item.value("packageId", ""));
+            if (id.empty()) continue;
+
+            CompatibilityInfo ci;
+            ci.source = "registry";
+            ci.status = item.value("status", "");
+            ci.minLoaderVersion = item.value("minLoaderVersion", "");
+            ci.abiVersion = item.value("abiVersion", 0u);
+            ci.note = item.value("note", "");
+            if (item.contains("localizedNotes") && item["localizedNotes"].is_object()) {
+                for (const auto& [k, v] : item["localizedNotes"].items()) {
+                    if (v.is_string()) ci.localizedNotes[k] = v.get<std::string>();
+                }
+            }
+            if (item.contains("conflicts") && item["conflicts"].is_array()) {
+                for (const auto& c : item["conflicts"]) {
+                    if (c.is_string()) {
+                        ManifestConflict conf;
+                        conf.id = c.get<std::string>();
+                        if (!conf.id.empty()) ci.conflicts.push_back(std::move(conf));
+                    } else if (c.is_object()) {
+                        ManifestConflict conf;
+                        conf.id = c.value("id", "");
+                        conf.versionRange = c.value("versionRange", "*");
+                        conf.reason = c.value("reason", "");
+                        if (!conf.id.empty()) ci.conflicts.push_back(std::move(conf));
+                    }
+                }
+            }
+            outCompatibility[id] = std::move(ci);
+        }
+        return true;
+    } catch (const std::exception& e) {
+        outError = std::string("Invalid compatibility.json: ") + e.what();
+        return false;
+    }
+}
+
 std::vector<CatalogEntry> MergeCatalogSources(
     const std::vector<std::pair<PluginManifest, ProvenanceSource>>& items,
-    const std::unordered_map<std::string, WithdrawnInfo>& withdrawnMap) {
+    const std::unordered_map<std::string, WithdrawnInfo>& withdrawnMap,
+    const std::unordered_map<std::string, CompatibilityInfo>& compatibilityMap) {
     struct Bucket {
         PluginManifest bestManifest;
         ProvenanceSource bestSource;
@@ -759,9 +840,15 @@ std::vector<CatalogEntry> MergeCatalogSources(
             }
             if (rank < it->second.bestRank ||
                 (rank == it->second.bestRank && !it->second.bestSource.hasRelease && srcCopy.hasRelease)) {
+                auto prevReadmes = std::move(it->second.bestManifest.localizedReadmes);
                 it->second.bestRank = rank;
                 it->second.bestManifest = manifest;
+                if (it->second.bestManifest.localizedReadmes.empty() && !prevReadmes.empty()) {
+                    it->second.bestManifest.localizedReadmes = std::move(prevReadmes);
+                }
                 it->second.bestSource = std::move(srcCopy);
+            } else if (it->second.bestManifest.localizedReadmes.empty() && !manifest.localizedReadmes.empty()) {
+                it->second.bestManifest.localizedReadmes = manifest.localizedReadmes;
             }
         }
     }
@@ -888,6 +975,22 @@ std::vector<CatalogEntry> MergeCatalogSources(
 
         if (auto wit = withdrawnMap.find(entry.manifest.id); wit != withdrawnMap.end()) {
             entry.withdrawn = wit->second;
+        }
+        if (auto cit = compatibilityMap.find(entry.manifest.id); cit != compatibilityMap.end()) {
+            entry.compatibility = cit->second;
+            entry.compatibility.source = "registry";
+            if (entry.compatibility.minLoaderVersion.empty()) {
+                entry.compatibility.minLoaderVersion = entry.manifest.minLoaderVersion;
+            }
+            if (entry.compatibility.abiVersion == 0) {
+                entry.compatibility.abiVersion = entry.manifest.abiVersion;
+            }
+        } else {
+            entry.compatibility.source = "manifest";
+            entry.compatibility.status.clear();
+            entry.compatibility.minLoaderVersion = entry.manifest.minLoaderVersion;
+            entry.compatibility.abiVersion = entry.manifest.abiVersion;
+            entry.compatibility.conflicts = entry.manifest.conflicts;
         }
         out.push_back(std::move(entry));
     }
@@ -1542,6 +1645,12 @@ std::vector<std::pair<PluginManifest, ProvenanceSource>> BuildOfficialSeedItems(
         loader.localizedSummaries["zh-CN"] = "面向学园偶像大师的原生插件宿主、WebView2 管理面板与原子自更新框架。";
         loader.localizedSummaries["zh-TW"] = "面向學園偶像大師的原生外掛宿主、WebView2 管理面板與原子自更新框架。";
         loader.localizedSummaries["ja"] = "学園アイドルマスター向けのネイティブプラグインホストおよび自動更新フレームワーク。";
+        loader.localizedReadmes = {
+            {"zh-CN", "README.md"},
+            {"en", "README.en.md"},
+            {"ja", "README.ja.md"},
+            {"default", "README.md"},
+        };
         loader.authors = {"crested-ezios"};
         loader.maintainers = {};
         loader.license = "GPL-3.0-only";
@@ -1586,6 +1695,10 @@ std::vector<std::pair<PluginManifest, ProvenanceSource>> BuildOfficialSeedItems(
         market.localizedSummaries["zh-TW"] = "GakuLoader 官方外掛市集與原子自更新管理外掛。";
         market.localizedSummaries["en"] = "Official GakuLoader plugin marketplace and atomic self-update manager.";
         market.localizedSummaries["ja"] = "GakuLoader 公式プラグインマーケットおよびアトミック自動更新管理プラグイン。";
+        market.localizedReadmes = {
+            {"en", "README.md"},
+            {"default", "README.md"},
+        };
         market.authors = {"crested-ezios"};
         market.maintainers = {};
         market.license = "MIT";
@@ -1620,6 +1733,7 @@ RefreshResult RefreshCatalogFromNetwork(
     const auto cacheDir = dataRoot / L"feeds-cache";
     std::vector<std::pair<PluginManifest, ProvenanceSource>> items = BuildOfficialSeedItems();
     std::unordered_map<std::string, WithdrawnInfo> withdrawnMap;
+    std::unordered_map<std::string, CompatibilityInfo> compatibilityMap;
 
     auto ingestFeed = [&](const std::string& url, TrustTier tier, const std::string& feedId,
                           const std::string& feedName, const std::string& expectedSha) -> bool {
@@ -1661,6 +1775,17 @@ RefreshResult RefreshCatalogFromNetwork(
             std::string wErr;
             if (!ParseWithdrawnJsonText(wResp.body, withdrawnMap, wErr)) {
                 result.warnings.push_back("Invalid withdrawn.json: " + wErr);
+            }
+        }
+    }
+
+    // Fetch compatibility.json
+    {
+        const auto cResp = Network::FetchWithCache(transport, kCompatibilityFeedUrl, config, cacheDir, forceHttpRefresh);
+        if (cResp.ok) {
+            std::string cErr;
+            if (!ParseCompatibilityJsonText(cResp.body, compatibilityMap, cErr)) {
+                result.warnings.push_back("Invalid compatibility.json: " + cErr);
             }
         }
     }
@@ -1747,66 +1872,418 @@ RefreshResult RefreshCatalogFromNetwork(
         }
     }
 
-    result.entries = MergeCatalogSources(items, withdrawnMap);
+    result.entries = MergeCatalogSources(items, withdrawnMap, compatibilityMap);
     SyncCatalogManifests(dataRoot, result.entries);
+    if (!dataRoot.empty()) {
+        CachedCatalogSnapshot snap;
+        snap.entries = result.entries;
+        snap.snapshotGeneratedAtUtc = result.snapshotGeneratedAtUtc;
+        snap.snapshotStale = result.snapshotStale;
+        snap.usedLiveGithubScan = result.usedLiveGithubScan;
+        std::string cacheErr;
+        SaveCatalogCache(dataRoot, snap, cacheErr);
+    }
     return result;
 }
 
-void FetchEntryDocs(
+namespace {
+json SerializeReleaseForCache(const ReleaseAssetInfo& r) {
+    return {
+        {"version", r.version},
+        {"prerelease", r.prerelease},
+        {"publishedAtUtc", r.publishedAtUtc},
+        {"downloadUrl", r.downloadUrl},
+        {"assetName", r.assetName},
+        {"sha256", r.sha256},
+        {"checksumUrl", r.checksumUrl},
+        {"signatureUrl", r.signatureUrl},
+        {"releaseNotes", r.releaseNotes},
+        {"sizeBytes", r.sizeBytes}
+    };
+}
+
+bool HasAttemptedLang(const std::vector<std::string>& list, const std::string& lang) {
+    return std::find(list.begin(), list.end(), lang) != list.end();
+}
+
+void MarkAttemptedLang(std::vector<std::string>& list, const std::string& lang) {
+    if (!lang.empty() && !HasAttemptedLang(list, lang)) {
+        list.push_back(lang);
+    }
+}
+} // namespace
+
+bool SaveCatalogCache(
+    const std::filesystem::path& dataRoot,
+    const CachedCatalogSnapshot& snapshot,
+    std::string& outError) {
+    if (dataRoot.empty()) {
+        outError = "dataRoot is empty";
+        return false;
+    }
+    json entriesArr = json::array();
+    for (const auto& e : snapshot.entries) {
+        json mJson;
+        try {
+            mJson = json::parse(SerializeManifestJsonText(e.manifest));
+        } catch (...) {
+            continue;
+        }
+        json sourcesArr = json::array();
+        for (const auto& s : e.allSources) {
+            json sRels = json::array();
+            for (const auto& r : s.releases) sRels.push_back(SerializeReleaseForCache(r));
+            json sj = {
+                {"tier", TrustTierToString(s.tier)},
+                {"feedId", s.feedId},
+                {"feedName", s.feedName},
+                {"sourceUrl", s.sourceUrl},
+                {"repoFullName", s.repoFullName},
+                {"defaultBranch", s.defaultBranch},
+                {"explicitDistributionChannel", s.explicitDistributionChannel},
+                {"explicitReviewStatus", s.explicitReviewStatus},
+                {"pushedAtUtc", s.pushedAtUtc},
+                {"addedAtUtc", s.addedAtUtc},
+                {"updatedAtUtc", s.updatedAtUtc},
+                {"stars", s.stars},
+                {"owner", {
+                    {"login", s.owner.login},
+                    {"displayName", s.owner.displayName},
+                    {"avatarUrl", s.owner.avatarUrl},
+                    {"profileUrl", s.owner.profileUrl}
+                }},
+                {"hasRelease", s.hasRelease},
+                {"releases", std::move(sRels)}
+            };
+            if (s.upstream.has_value() && s.upstream->Present()) {
+                sj["upstream"] = {
+                    {"repository", s.upstream->repositoryUrl},
+                    {"relationship", s.upstream->relationship},
+                    {"authors", s.upstream->authors},
+                    {"baseVersion", s.upstream->baseVersion}
+                };
+            }
+            sourcesArr.push_back(std::move(sj));
+        }
+        json relsArr = json::array();
+        for (const auto& r : e.releases) relsArr.push_back(SerializeReleaseForCache(r));
+
+        json compatConfs = json::array();
+        for (const auto& c : e.compatibility.conflicts) {
+            compatConfs.push_back({{"id", c.id}, {"versionRange", c.versionRange}, {"reason", c.reason}});
+        }
+
+        entriesArr.push_back({
+            {"manifest", std::move(mJson)},
+            {"entryKey", e.entryKey},
+            {"repoFullName", e.repoFullName},
+            {"defaultBranch", e.defaultBranch},
+            {"primaryTier", TrustTierToString(e.primaryTier)},
+            {"primaryFeedId", e.primaryFeedId},
+            {"primarySourceUrl", e.primarySourceUrl},
+            {"distributionChannel", DistributionChannelToString(e.distributionChannel)},
+            {"reviewStatus", ReviewStatusToString(e.reviewStatus)},
+            {"hasRelease", e.hasRelease},
+            {"unreviewed", e.unreviewed},
+            {"withdrawn", {
+                {"withdrawn", e.withdrawn.withdrawn},
+                {"reason", e.withdrawn.reason},
+                {"replacementId", e.withdrawn.replacementId},
+                {"severity", e.withdrawn.severity}
+            }},
+            {"compatibility", {
+                {"source", e.compatibility.source},
+                {"status", e.compatibility.status},
+                {"minLoaderVersion", e.compatibility.minLoaderVersion},
+                {"abiVersion", e.compatibility.abiVersion},
+                {"conflicts", std::move(compatConfs)},
+                {"note", e.compatibility.note},
+                {"localizedNotes", e.compatibility.localizedNotes}
+            }},
+            {"allSources", std::move(sourcesArr)},
+            {"releases", std::move(relsArr)},
+            {"owner", {
+                {"login", e.owner.login},
+                {"displayName", e.owner.displayName},
+                {"avatarUrl", e.owner.avatarUrl},
+                {"profileUrl", e.owner.profileUrl}
+            }},
+            {"stars", e.stars},
+            {"addedAtUtc", e.addedAtUtc},
+            {"pushedAtUtc", e.pushedAtUtc},
+            {"latestReleaseAtUtc", e.latestReleaseAtUtc},
+            {"manifestUpdatedAtUtc", e.manifestUpdatedAtUtc},
+            {"effectiveUpdatedAtUtc", e.effectiveUpdatedAtUtc},
+            {"updatedAtUtc", e.updatedAtUtc},
+            {"iconUrl", e.iconUrl},
+            {"iconDarkUrl", e.iconDarkUrl}
+        });
+    }
+
+    json doc;
+    doc["schema"] = "gaku.market.catalog-cache/1";
+    doc["savedAtUtc"] = Utils::CurrentUtcIso8601();
+    doc["snapshotGeneratedAtUtc"] = snapshot.snapshotGeneratedAtUtc;
+    doc["snapshotStale"] = snapshot.snapshotStale;
+    doc["usedLiveGithubScan"] = snapshot.usedLiveGithubScan;
+    doc["entries"] = std::move(entriesArr);
+
+    return Utils::WriteTextAtomic(dataRoot / L"catalog-cache.json", doc.dump(2) + "\n", outError);
+}
+
+bool LoadCatalogCache(
+    const std::filesystem::path& dataRoot,
+    CachedCatalogSnapshot& outSnapshot) {
+    outSnapshot = {};
+    if (dataRoot.empty()) return false;
+    std::string text, err;
+    if (!Utils::ReadTextFile(dataRoot / L"catalog-cache.json", text, err)) {
+        return false;
+    }
+    try {
+        const json doc = json::parse(text);
+        if (!doc.is_object() || doc.value("schema", "") != "gaku.market.catalog-cache/1") {
+            return false;
+        }
+        if (!doc.contains("entries") || !doc["entries"].is_array()) {
+            return false;
+        }
+        outSnapshot.snapshotGeneratedAtUtc = doc.value("snapshotGeneratedAtUtc", "");
+        outSnapshot.snapshotStale = doc.value("snapshotStale", false);
+        outSnapshot.usedLiveGithubScan = doc.value("usedLiveGithubScan", false);
+
+        std::unordered_set<std::string> seenKeys;
+        for (const auto& item : doc["entries"]) {
+            if (!item.is_object() || !item.contains("manifest") || !item["manifest"].is_object()) continue;
+            CatalogEntry e;
+            std::string mErr;
+            if (!ValidateManifestObj(item["manifest"], e.manifest, mErr)) continue;
+
+            e.entryKey = item.value("entryKey", e.manifest.id);
+            e.repoFullName = item.value("repoFullName", ExtractRepoFullNameFromUrl(e.manifest.repositoryUrl));
+            e.defaultBranch = item.value("defaultBranch", e.manifest.defaultBranch.empty() ? "main" : e.manifest.defaultBranch);
+            e.primaryTier = TrustTierFromString(item.value("primaryTier", "local-manual"));
+            e.primaryFeedId = item.value("primaryFeedId", "");
+            e.primarySourceUrl = item.value("primarySourceUrl", "");
+            e.distributionChannel = DistributionChannelFromString(item.value("distributionChannel", "author"));
+            e.reviewStatus = ReviewStatusFromString(item.value("reviewStatus", "unreviewed"));
+            e.unreviewed = item.value("unreviewed", e.reviewStatus == ReviewStatus::Unreviewed);
+            if (item.contains("withdrawn") && item["withdrawn"].is_object()) {
+                const auto& w = item["withdrawn"];
+                e.withdrawn.withdrawn = w.value("withdrawn", false);
+                e.withdrawn.reason = w.value("reason", "");
+                e.withdrawn.replacementId = w.value("replacementId", "");
+                e.withdrawn.severity = w.value("severity", "high");
+            }
+            if (item.contains("compatibility") && item["compatibility"].is_object()) {
+                const auto& c = item["compatibility"];
+                e.compatibility.source = c.value("source", "manifest");
+                e.compatibility.status = c.value("status", "");
+                e.compatibility.minLoaderVersion = c.value("minLoaderVersion", "");
+                e.compatibility.abiVersion = c.value("abiVersion", 0u);
+                e.compatibility.note = c.value("note", "");
+                if (c.contains("localizedNotes") && c["localizedNotes"].is_object()) {
+                    for (const auto& [k, v] : c["localizedNotes"].items()) {
+                        if (v.is_string()) e.compatibility.localizedNotes[k] = v.get<std::string>();
+                    }
+                }
+                if (c.contains("conflicts") && c["conflicts"].is_array()) {
+                    for (const auto& cc : c["conflicts"]) {
+                        if (!cc.is_object()) continue;
+                        ManifestConflict mc;
+                        mc.id = cc.value("id", "");
+                        mc.versionRange = cc.value("versionRange", "*");
+                        mc.reason = cc.value("reason", "");
+                        if (!mc.id.empty()) e.compatibility.conflicts.push_back(std::move(mc));
+                    }
+                }
+            } else {
+                e.compatibility.source = "manifest";
+                e.compatibility.minLoaderVersion = e.manifest.minLoaderVersion;
+                e.compatibility.abiVersion = e.manifest.abiVersion;
+                e.compatibility.conflicts = e.manifest.conflicts;
+            }
+            if (item.contains("allSources") && item["allSources"].is_array()) {
+                for (const auto& s : item["allSources"]) {
+                    if (!s.is_object()) continue;
+                    ProvenanceSource src;
+                    src.tier = TrustTierFromString(s.value("tier", "local-manual"));
+                    src.feedId = s.value("feedId", "");
+                    src.feedName = s.value("feedName", "");
+                    src.sourceUrl = s.value("sourceUrl", "");
+                    src.repoFullName = s.value("repoFullName", "");
+                    src.defaultBranch = s.value("defaultBranch", "");
+                    src.explicitDistributionChannel = s.value("explicitDistributionChannel", "");
+                    src.explicitReviewStatus = s.value("explicitReviewStatus", "");
+                    src.pushedAtUtc = s.value("pushedAtUtc", "");
+                    src.addedAtUtc = s.value("addedAtUtc", "");
+                    src.updatedAtUtc = s.value("updatedAtUtc", "");
+                    src.stars = s.value("stars", uint32_t{0});
+                    if (s.contains("owner") && s["owner"].is_object()) {
+                        src.owner = ParseOwnerObj(s["owner"]);
+                    }
+                    if (s.contains("upstream")) {
+                        src.upstream = ParseUpstreamObj(s["upstream"]);
+                    }
+                    if (s.contains("releases") && s["releases"].is_array()) {
+                        for (const auto& r : s["releases"]) {
+                            if (r.is_object()) src.releases.push_back(ParseReleaseObj(r));
+                        }
+                    }
+                    src.hasRelease = s.value("hasRelease", !src.releases.empty());
+                    e.allSources.push_back(std::move(src));
+                }
+            }
+            if (item.contains("releases") && item["releases"].is_array()) {
+                for (const auto& r : item["releases"]) {
+                    if (r.is_object()) e.releases.push_back(ParseReleaseObj(r));
+                }
+            }
+            e.hasRelease = item.value("hasRelease", !e.releases.empty());
+            if (item.contains("owner") && item["owner"].is_object()) {
+                e.owner = ParseOwnerObj(item["owner"]);
+            }
+            e.stars = item.value("stars", uint32_t{0});
+            e.addedAtUtc = item.value("addedAtUtc", "");
+            e.pushedAtUtc = item.value("pushedAtUtc", "");
+            e.latestReleaseAtUtc = item.value("latestReleaseAtUtc", "");
+            e.manifestUpdatedAtUtc = item.value("manifestUpdatedAtUtc", "");
+            e.effectiveUpdatedAtUtc = item.value("effectiveUpdatedAtUtc", "");
+            e.updatedAtUtc = item.value("updatedAtUtc", e.effectiveUpdatedAtUtc);
+            e.iconUrl = item.value("iconUrl", ResolveIconRawUrl(e.manifest.icon, e.repoFullName, e.defaultBranch));
+            e.iconDarkUrl = item.value("iconDarkUrl", ResolveIconRawUrl(e.manifest.iconDark, e.repoFullName, e.defaultBranch));
+
+            seenKeys.insert(Utils::ToLowerAscii(e.entryKey));
+            outSnapshot.entries.push_back(std::move(e));
+        }
+        if (outSnapshot.entries.empty()) return false;
+
+        // Ensure built-in official seed items exist even in older caches.
+        const auto seeds = MergeCatalogSources(BuildOfficialSeedItems(), {});
+        for (const auto& seed : seeds) {
+            if (seenKeys.find(Utils::ToLowerAscii(seed.entryKey)) == seenKeys.end()) {
+                outSnapshot.entries.push_back(seed);
+            }
+        }
+        return true;
+    } catch (...) {
+        outSnapshot = {};
+        return false;
+    }
+}
+
+bool FetchEntryDocs(
     Network::IHttpTransport& transport,
     const MarketConfig& config,
     const std::filesystem::path& dataRoot,
     CatalogEntry& entry,
-    const std::string& preferredLang) {
+    const std::string& preferredLang,
+    const std::shared_ptr<Network::CancelToken>& cancelToken) {
+    auto isCancelled = [&]() -> bool {
+        return cancelToken && cancelToken->IsCancelled();
+    };
+    if (isCancelled()) return false;
+
     const auto cacheDir = dataRoot / L"feeds-cache";
-    std::string repoFullName;
-    for (const auto& s : entry.allSources) {
-        if (!s.repoFullName.empty()) {
-            repoFullName = s.repoFullName;
-            break;
+    std::string repoFullName = entry.repoFullName;
+    if (repoFullName.empty()) {
+        for (const auto& s : entry.allSources) {
+            if (!s.repoFullName.empty()) {
+                repoFullName = s.repoFullName;
+                break;
+            }
         }
     }
     if (repoFullName.empty()) {
         repoFullName = ExtractRepoFullNameFromUrl(entry.manifest.repositoryUrl);
     }
+
+    const std::string targetLang = [&]() {
+        const std::string norm = NormalizeReadmeLangKey(preferredLang);
+        return norm.empty() ? std::string("zh-CN") : norm;
+    }();
+
+    Network::HttpRequestOptions docOpts;
+    docOpts.accept = "text/plain, text/markdown, */*";
+    docOpts.cancelToken = cancelToken;
+
     if (!repoFullName.empty()) {
-        struct LangCandidate {
-            const char* langKey;
-            const char* filename;
+        const std::string branch = entry.defaultBranch.empty() ? "main" : entry.defaultBranch;
+        auto fetchRelPath = [&](const std::string& relPath, Network::HttpResponse& outResp) -> bool {
+            const std::string url = "https://raw.githubusercontent.com/" + repoFullName + "/" + branch + "/" + relPath;
+            outResp = Network::FetchWithCache(transport, url, config, cacheDir, false, docOpts);
+            if (outResp.cancelled || isCancelled()) return false;
+            return true;
         };
-        static constexpr LangCandidate kCandidates[] = {
-            {"zh-CN", "README.zh-CN.md"},
-            {"zh-CN", "README.zh.md"},
-            {"zh-TW", "README.zh-TW.md"},
-            {"zh-TW", "README.zh-Hant.md"},
-            {"ja", "README.ja.md"},
-            {"en", "README.en.md"},
-            {"default", "README.md"},
-        };
-        for (const auto& cand : kCandidates) {
-            // Prioritize preferredLang or default README.md
-            if (cand.langKey != std::string_view("default") &&
-                cand.langKey != preferredLang &&
-                !entry.readmeByLang.empty()) {
-                continue;
-            }
-            if (entry.readmeByLang.count(cand.langKey)) continue;
-            const std::string branch = entry.defaultBranch.empty() ? "main" : entry.defaultBranch;
-            const std::string url = "https://raw.githubusercontent.com/" + repoFullName + "/" + branch + "/" + cand.filename;
-            const auto resp = Network::FetchWithCache(transport, url, config, cacheDir, false);
-            if (resp.ok && !resp.body.empty()) {
-                entry.readmeByLang[cand.langKey] = resp.body;
-            }
+
+        std::string defaultPath = "README.md";
+        if (auto dit = entry.manifest.localizedReadmes.find("default");
+            dit != entry.manifest.localizedReadmes.end() && !dit->second.empty()) {
+            defaultPath = dit->second;
         }
-        if (entry.changelog.empty()) {
-            const std::string branch = entry.defaultBranch.empty() ? "main" : entry.defaultBranch;
-            const std::string chUrl = "https://raw.githubusercontent.com/" + repoFullName + "/" + branch + "/CHANGELOG.md";
-            const auto chResp = Network::FetchWithCache(transport, chUrl, config, cacheDir, false);
+
+        // 1. Fetch only the requested targetLang if not already fetched or attempted.
+        if (targetLang != "default" &&
+            !entry.readmeByLang.count(targetLang) &&
+            !HasAttemptedLang(entry.attemptedReadmeLangs, targetLang)) {
+            if (auto lit = entry.manifest.localizedReadmes.find(targetLang);
+                lit != entry.manifest.localizedReadmes.end() && !lit->second.empty()) {
+                Network::HttpResponse resp;
+                if (!fetchRelPath(lit->second, resp)) return false;
+                if (resp.ok && !resp.body.empty()) {
+                    entry.readmeByLang[targetLang] = resp.body;
+                    if (Utils::IEqualsAscii(lit->second, defaultPath) && !entry.readmeByLang.count("default")) {
+                        entry.readmeByLang["default"] = resp.body;
+                        MarkAttemptedLang(entry.attemptedReadmeLangs, "default");
+                    }
+                }
+            } else {
+                std::vector<const char*> candidates;
+                if (targetLang == "zh-CN") {
+                    candidates = {"README.zh-CN.md", "README.zh-Hans.md", "README.zh.md"};
+                } else if (targetLang == "zh-TW") {
+                    candidates = {"README.zh-TW.md", "README.zh-Hant.md"};
+                } else if (targetLang == "ja") {
+                    candidates = {"README.ja.md"};
+                } else if (targetLang == "en") {
+                    candidates = {"README.en.md"};
+                }
+                for (const char* fname : candidates) {
+                    Network::HttpResponse resp;
+                    if (!fetchRelPath(fname, resp)) return false;
+                    if (resp.ok && !resp.body.empty()) {
+                        entry.readmeByLang[targetLang] = resp.body;
+                        break;
+                    }
+                }
+            }
+            MarkAttemptedLang(entry.attemptedReadmeLangs, targetLang);
+        }
+
+        // 2. Fetch default README.md as fallback if not already fetched or attempted.
+        if (!entry.readmeByLang.count("default") &&
+            !HasAttemptedLang(entry.attemptedReadmeLangs, "default")) {
+            Network::HttpResponse resp;
+            if (!fetchRelPath(defaultPath, resp)) return false;
+            if (resp.ok && !resp.body.empty()) {
+                entry.readmeByLang["default"] = resp.body;
+            }
+            MarkAttemptedLang(entry.attemptedReadmeLangs, "default");
+        }
+
+        // 3. Fetch CHANGELOG.md once if not already fetched.
+        if (!entry.changelogFetched && entry.changelog.empty()) {
+            Network::HttpResponse chResp;
+            if (!fetchRelPath("CHANGELOG.md", chResp)) return false;
             if (chResp.ok && !chResp.body.empty()) {
                 entry.changelog = chResp.body;
+                entry.changelogFetched = true;
             }
         }
     }
+
+    if (isCancelled()) return false;
+
     if (entry.changelog.empty() && !entry.releases.empty()) {
         std::string notes;
         for (size_t i = 0; i < (std::min<size_t>)(entry.releases.size(), 5); ++i) {
@@ -1817,6 +2294,8 @@ void FetchEntryDocs(
         }
         entry.changelog = std::move(notes);
     }
+    entry.changelogFetched = true;
+    return true;
 }
 
 } // namespace GakuMarket::Catalog

@@ -167,6 +167,37 @@ std::string ResolveRedirectUrl(const std::string& currentUrl, const std::string&
 
 } // namespace
 
+void CancelToken::Cancel() noexcept {
+    cancelled_.store(true, std::memory_order_release);
+    void* handle = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        handle = activeRequest_;
+        activeRequest_ = nullptr;
+    }
+    if (handle) {
+        WinHttpCloseHandle(static_cast<HINTERNET>(handle));
+    }
+}
+
+bool CancelToken::AttachRequestHandle(void* handle) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (cancelled_.load(std::memory_order_acquire)) {
+        return false;
+    }
+    activeRequest_ = handle;
+    return true;
+}
+
+bool CancelToken::DetachRequestHandle(void* handle) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (activeRequest_ == handle) {
+        activeRequest_ = nullptr;
+        return true; // Caller still owns closing the handle
+    }
+    return false; // Cancel() already took and closed the handle
+}
+
 std::string ExtractUrlHostLower(std::string_view url) {
     const size_t schemeEnd = url.find("://");
     if (schemeEnd == std::string_view::npos) return {};
@@ -275,6 +306,12 @@ HttpResponse WinHttpTransport::Request(
     const MarketConfig& config,
     const HttpRequestOptions& options) {
     HttpResponse res;
+    if (options.cancelToken && options.cancelToken->IsCancelled()) {
+        res.cancelled = true;
+        res.error = "Request cancelled";
+        return res;
+    }
+
     const MirrorRewriteResult rewritten = options.allowMirror
         ? RewriteUrlForMirror(url, config.chinaMirrorEnabled, config.mirrorPrefix)
         : MirrorRewriteResult{url, false};
@@ -289,6 +326,11 @@ HttpResponse WinHttpTransport::Request(
 
     std::string currentUrl = rewritten.effectiveUrl;
     for (int hop = 0; hop < 6; ++hop) {
+        if (options.cancelToken && options.cancelToken->IsCancelled()) {
+            res.cancelled = true;
+            res.error = "Request cancelled";
+            return res;
+        }
         const ParsedUrlParts parts = ParseHttpUrl(currentUrl);
         if (!parts.valid) {
             res.error = "Invalid HTTP/HTTPS URL: " + currentUrl;
@@ -305,17 +347,36 @@ HttpResponse WinHttpTransport::Request(
         }
 
         const DWORD flags = (parts.scheme == "https") ? WINHTTP_FLAG_SECURE : 0;
-        WinHttpHandle req(WinHttpOpenRequest(
+        HINTERNET rawReq = WinHttpOpenRequest(
             conn, methodW.c_str(), pathW.c_str(), nullptr, WINHTTP_NO_REFERER,
-            WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
-        if (!req) {
+            WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+        if (!rawReq) {
             res.error = "WinHttpOpenRequest failed (Win32=" + std::to_string(GetLastError()) + ")";
+            return res;
+        }
+
+        struct ScopedCancellableRequest {
+            HINTERNET h{nullptr};
+            CancelToken* token{nullptr};
+            ~ScopedCancellableRequest() {
+                if (!h) return;
+                if (!token || token->DetachRequestHandle(h)) {
+                    WinHttpCloseHandle(h);
+                }
+            }
+        } req{rawReq, options.cancelToken.get()};
+
+        if (options.cancelToken && !options.cancelToken->AttachRequestHandle(rawReq)) {
+            WinHttpCloseHandle(rawReq);
+            req.h = nullptr;
+            res.cancelled = true;
+            res.error = "Request cancelled";
             return res;
         }
 
         // Disable automatic redirects so every redirect hop re-runs ShouldSendAuthHeader!
         DWORD disableRedirects = WINHTTP_DISABLE_REDIRECTS;
-        WinHttpSetOption(req, WINHTTP_OPTION_DISABLE_FEATURE, &disableRedirects, sizeof(disableRedirects));
+        WinHttpSetOption(req.h, WINHTTP_OPTION_DISABLE_FEATURE, &disableRedirects, sizeof(disableRedirects));
 
         const auto hdrs = BuildRequestHeaders(url, currentUrl, rewritten.usedMirror, config, options);
         std::wstring hdrBlock;
@@ -323,26 +384,36 @@ HttpResponse WinHttpTransport::Request(
             hdrBlock += Utils::Utf8ToWide(k) + L": " + Utils::Utf8ToWide(v) + L"\r\n";
         }
         if (!WinHttpSendRequest(
-                req, hdrBlock.c_str(), static_cast<DWORD>(hdrBlock.size()),
+                req.h, hdrBlock.c_str(), static_cast<DWORD>(hdrBlock.size()),
                 WINHTTP_NO_REQUEST_DATA, 0, 0, 0)) {
+            if (options.cancelToken && options.cancelToken->IsCancelled()) {
+                res.cancelled = true;
+                res.error = "Request cancelled";
+                return res;
+            }
             res.error = "WinHttpSendRequest failed (Win32=" + std::to_string(GetLastError()) + ")";
             return res;
         }
-        if (!WinHttpReceiveResponse(req, nullptr)) {
+        if (!WinHttpReceiveResponse(req.h, nullptr)) {
+            if (options.cancelToken && options.cancelToken->IsCancelled()) {
+                res.cancelled = true;
+                res.error = "Request cancelled";
+                return res;
+            }
             res.error = "WinHttpReceiveResponse failed (Win32=" + std::to_string(GetLastError()) + ")";
             return res;
         }
 
         DWORD statusCode = 0;
         DWORD statusSize = sizeof(statusCode);
-        WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+        WinHttpQueryHeaders(req.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
             WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &statusSize, WINHTTP_NO_HEADER_INDEX);
         res.statusCode = static_cast<int>(statusCode);
         res.effectiveUrl = currentUrl;
 
         if (statusCode == 301 || statusCode == 302 || statusCode == 303 ||
             statusCode == 307 || statusCode == 308) {
-            const std::string loc = QueryHeaderString(req, WINHTTP_QUERY_LOCATION);
+            const std::string loc = QueryHeaderString(req.h, WINHTTP_QUERY_LOCATION);
             if (loc.empty()) {
                 res.error = "HTTP redirect without Location header";
                 return res;
@@ -355,7 +426,7 @@ HttpResponse WinHttpTransport::Request(
             continue;
         }
 
-        res.etag = QueryHeaderString(req, WINHTTP_QUERY_ETAG);
+        res.etag = QueryHeaderString(req.h, WINHTTP_QUERY_ETAG);
         if (statusCode == 304) {
             res.notModified = true;
             res.ok = true;
@@ -364,15 +435,30 @@ HttpResponse WinHttpTransport::Request(
 
         std::string body;
         for (;;) {
+            if (options.cancelToken && options.cancelToken->IsCancelled()) {
+                res.cancelled = true;
+                res.error = "Request cancelled";
+                return res;
+            }
             DWORD avail = 0;
-            if (!WinHttpQueryDataAvailable(req, &avail)) {
+            if (!WinHttpQueryDataAvailable(req.h, &avail)) {
+                if (options.cancelToken && options.cancelToken->IsCancelled()) {
+                    res.cancelled = true;
+                    res.error = "Request cancelled";
+                    return res;
+                }
                 res.error = "WinHttpQueryDataAvailable failed";
                 return res;
             }
             if (avail == 0) break;
             std::string chunk(avail, '\0');
             DWORD readBytes = 0;
-            if (!WinHttpReadData(req, chunk.data(), avail, &readBytes)) {
+            if (!WinHttpReadData(req.h, chunk.data(), avail, &readBytes)) {
+                if (options.cancelToken && options.cancelToken->IsCancelled()) {
+                    res.cancelled = true;
+                    res.error = "Request cancelled";
+                    return res;
+                }
                 res.error = "WinHttpReadData failed";
                 return res;
             }
@@ -454,6 +540,13 @@ HttpResponse FetchWithCache(
     const std::filesystem::path& cacheDir,
     bool forceRefresh,
     const HttpRequestOptions& options) {
+    if (options.cancelToken && options.cancelToken->IsCancelled()) {
+        HttpResponse cancelled;
+        cancelled.cancelled = true;
+        cancelled.error = "Request cancelled";
+        return cancelled;
+    }
+
     std::error_code ec;
     std::filesystem::create_directories(cacheDir, ec);
 
@@ -483,6 +576,12 @@ HttpResponse FetchWithCache(
     }
 
     HttpResponse resp = transport.Request(url, config, reqOpts);
+    if (resp.cancelled || (options.cancelToken && options.cancelToken->IsCancelled())) {
+        resp.ok = false;
+        resp.cancelled = true;
+        if (resp.error.empty()) resp.error = "Request cancelled";
+        return resp;
+    }
     if (resp.notModified && hasCachedBody) {
         resp.body = std::move(cachedBody);
         resp.ok = true;

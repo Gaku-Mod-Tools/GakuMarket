@@ -226,6 +226,8 @@ export function DiscoverView({ snapshot }: { snapshot: MarketSnapshot }) {
                         <ChannelReviewBadges
                           channel={entry.distributionChannel}
                           reviewStatus={entry.reviewStatus}
+                          entry={entry}
+                          snapshot={snapshot}
                           lang={lang}
                           testIdSuffix={testIdSuffix}
                         />
@@ -246,7 +248,7 @@ export function DiscoverView({ snapshot }: { snapshot: MarketSnapshot }) {
                     <Button
                       type="button"
                       size="sm"
-                      disabled={entry.withdrawn.withdrawn || !entry.hasRelease}
+                      disabled={!entry.hasRelease}
                       onClick={() => {
                         void marketStore.openDetail(entry.id, entry.repoFullName)
                         void marketStore.planInstall(entry.id, { repoFullName: entry.repoFullName })
@@ -266,32 +268,22 @@ export function DiscoverView({ snapshot }: { snapshot: MarketSnapshot }) {
                 <p className="mt-2.5 line-clamp-2 text-gaku-xs leading-relaxed text-muted-foreground">
                   {displaySummary}
                 </p>
-
-                {entry.withdrawn.withdrawn && (
-                  <Alert variant="destructive" className="mt-2.5 py-2" data-testid={`withdrawn-alert-${testIdSuffix}`}>
-                    <RiAlertFill className="mt-0.5 size-4 shrink-0" />
-                    <AlertDescription className="text-gaku-xs">
-                      <div className="font-medium">{t(lang, 'withdrawnAlert')}</div>
-                      <div>{entry.withdrawn.reason}</div>
-                      {entry.withdrawn.replacementId && (
-                        <div className="mt-0.5">
-                          {t(lang, 'replacementLabel')}: <span className="font-mono">{entry.withdrawn.replacementId}</span>
-                        </div>
-                      )}
-                    </AlertDescription>
-                  </Alert>
-                )}
               </div>
 
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-                <div>
+                <div className="flex flex-wrap items-center gap-1.5">
                   {displayVersion && (
                     <span
-                      className="font-mono text-gaku-micro text-muted-foreground"
+                      className="font-mono text-gaku-micro tabular-nums text-muted-foreground"
                       data-testid={`card-version-${testIdSuffix}`}
                     >
                       v{displayVersion}
                     </span>
+                  )}
+                  {hasUpdate && !(staged && isSameRepoInstalled) && (
+                    <Badge variant="outline" data-testid={`update-badge-${testIdSuffix}`}>
+                      {t(lang, 'updateAvailableBadge')}
+                    </Badge>
                   )}
                 </div>
                 <div className="flex flex-wrap items-center gap-1">
@@ -307,9 +299,7 @@ export function DiscoverView({ snapshot }: { snapshot: MarketSnapshot }) {
                   )}
                   {staged && isSameRepoInstalled ? (
                     <Badge variant="default">{t(lang, 'stagedBadge')}</Badge>
-                  ) : hasUpdate ? (
-                    <Badge variant="warning">{t(lang, 'updateAvailableBadge')}</Badge>
-                  ) : isSameRepoInstalled ? (
+                  ) : !hasUpdate && isSameRepoInstalled ? (
                     <Badge variant="success">{t(lang, 'installedBadge')}</Badge>
                   ) : null}
                 </div>

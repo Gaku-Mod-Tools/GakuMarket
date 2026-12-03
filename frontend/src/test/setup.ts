@@ -10,3 +10,6 @@ globalThis.ResizeObserver = globalThis.ResizeObserver ?? ResizeObserverStub
 if (!Element.prototype.scrollIntoView) {
   Element.prototype.scrollIntoView = () => {}
 }
+if (typeof window !== 'undefined' && typeof window.PointerEvent === 'undefined') {
+  window.PointerEvent = window.MouseEvent as unknown as typeof PointerEvent
+}

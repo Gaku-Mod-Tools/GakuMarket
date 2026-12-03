@@ -37,6 +37,16 @@ export interface WithdrawnInfo {
   severity: string
 }
 
+export interface CompatibilityRecord {
+  source: 'registry' | 'manifest'
+  status?: '' | 'compatible' | 'conflict'
+  minLoaderVersion?: string
+  abiVersion?: number
+  conflicts: ManifestConflict[]
+  note?: string
+  localizedNotes?: Record<string, string>
+}
+
 export interface ManifestDependency {
   id: string
   versionRange: string
@@ -74,6 +84,7 @@ export interface CatalogEntry {
   localizedNames: Record<string, string>
   summary: string
   localizedSummaries: Record<string, string>
+  localizedReadmes?: Record<string, string>
   version?: string
   icon?: string
   iconDark?: string
@@ -100,6 +111,7 @@ export interface CatalogEntry {
   hasRelease: boolean
   unreviewed: boolean
   withdrawn: WithdrawnInfo
+  compatibility?: CompatibilityRecord
   allSources: ProvenanceSource[]
   releases: ReleaseAssetInfo[]
   owner?: OwnerProfile
@@ -111,7 +123,9 @@ export interface CatalogEntry {
   manifestUpdatedAtUtc?: string
   effectiveUpdatedAtUtc?: string
   readmeByLang?: Record<string, string>
+  attemptedReadmeLangs?: string[]
   changelog?: string
+  changelogFetched?: boolean
 }
 
 export interface InstallReceipt {
@@ -299,7 +313,14 @@ export type MarketMethods = {
   'shell.setTextInputActive': { params: { active: boolean }; result: Record<string, never> }
   'state.get': { params: Record<string, never>; result: MarketSnapshot }
   'catalog.refresh': { params: { forceLiveScan?: boolean; forceHttpRefresh?: boolean }; result: { jobId: string; started: boolean } }
-  'catalog.getDetail': { params: { packageId: string; repoFullName?: string; lang?: string }; result: CatalogEntry }
+  'catalog.getDetail': {
+    params: { packageId: string; repoFullName?: string; lang?: string; requestId?: string }
+    result: { requestId: string; loading: boolean; entry: CatalogEntry }
+  }
+  'catalog.cancelDetail': {
+    params: { requestId?: string }
+    result: { cancelled: boolean }
+  }
   'package.planInstall': {
     params: {
       packageId: string
@@ -351,6 +372,8 @@ export type MarketEvents = {
   'appearance.changed': MarketAppearance
   'language.changed': { language: UiLanguage }
   'job.completed': { jobId: string; kind: string; ok: boolean; message: string }
+  'detail.loaded': { requestId: string; packageId: string; repoFullName?: string; lang: string; entry: CatalogEntry }
+  'detail.failed': { requestId: string; packageId: string; repoFullName?: string; lang: string; error: string }
   'bridge.closed': { reason: string }
 }
 

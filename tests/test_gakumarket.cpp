@@ -164,17 +164,33 @@ public:
 
     std::map<std::string, Route> routes;
     std::vector<std::pair<std::string, std::vector<std::pair<std::string, std::string>>>> recordedRequests;
+    std::function<void(const std::string&, const GakuMarket::Network::HttpRequestOptions&)> onRequest;
 
     GakuMarket::Network::HttpResponse Request(
         const std::string& url,
         const GakuMarket::MarketConfig& config,
         const GakuMarket::Network::HttpRequestOptions& options) override {
+        if (options.cancelToken && options.cancelToken->IsCancelled()) {
+            GakuMarket::Network::HttpResponse cancelled;
+            cancelled.cancelled = true;
+            cancelled.error = "Request cancelled";
+            return cancelled;
+        }
         const auto rewritten = options.allowMirror
             ? GakuMarket::Network::RewriteUrlForMirror(url, config.chinaMirrorEnabled, config.mirrorPrefix)
             : GakuMarket::Network::MirrorRewriteResult{url, false};
         const auto hdrs = GakuMarket::Network::BuildRequestHeaders(
             url, rewritten.effectiveUrl, rewritten.usedMirror, config, options);
         recordedRequests.emplace_back(rewritten.effectiveUrl, hdrs);
+        if (onRequest) {
+            onRequest(rewritten.effectiveUrl, options);
+            if (options.cancelToken && options.cancelToken->IsCancelled()) {
+                GakuMarket::Network::HttpResponse cancelled;
+                cancelled.cancelled = true;
+                cancelled.error = "Request cancelled";
+                return cancelled;
+            }
+        }
 
         GakuMarket::Network::HttpResponse resp;
         resp.effectiveUrl = rewritten.effectiveUrl;
@@ -1087,6 +1103,198 @@ void TestForkIdentityChannelSortingAndReplacement() {
     CHECK(mirIcon.effectiveUrl == "https://cdn.jsdelivr.net/gh/crested-ezios/IconTest@main/assets/icon-light.svg");
 }
 
+void TestStartupCatalogCacheAndAsyncMultiLangDetail() {
+    using namespace GakuMarket;
+    using namespace GakuMarket::Catalog;
+
+    const auto root = MakeTempDir("cache_and_docs");
+    const auto localRoot = root / L"GakuLoader";
+    const auto dataRoot = localRoot / L"PluginData" / L"gaku.market";
+    std::filesystem::create_directories(dataRoot);
+
+    MockHttpTransport http;
+    http.routes["https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/official.json"] = {
+        200,
+        R"({"packages":[]})",
+        "etag-off"
+    };
+    http.routes["https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/curated.json"] = {
+        200,
+        R"({
+          "packages": [{
+            "addedAt": "2026-12-01T00:00:00Z",
+            "distributionChannel": "author",
+            "reviewStatus": "reviewed",
+            "manifest": {
+              "schema": "gakuloader-plugin/1",
+              "id": "gaku.docs-test",
+              "kind": "plugin",
+              "name": "Docs Test",
+              "authors": ["crested-ezios"],
+              "localizedReadmes": {
+                "en": "README.md",
+                "zh-CN": "README.zh-CN.md",
+                "default": "README.md"
+              },
+              "links": { "repository": "https://github.com/crested-ezios/DocsTest" },
+              "install": { "layout": "plugins-root", "entryDll": "DocsTest.dll" }
+            }
+          }]
+        })",
+        "etag-cur"
+    };
+    http.routes["https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/withdrawn.json"] = {
+        200, R"({"withdrawn":[]})", "etag-w"
+    };
+    http.routes["https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/compatibility.json"] = {
+        200,
+        R"({
+          "schema": "gakuloader-compatibility/1",
+          "updatedAt": "2026-12-03T10:00:00Z",
+          "entries": [
+            {
+              "id": "gaku.docs-test",
+              "status": "compatible",
+              "abiVersion": 1,
+              "conflicts": [],
+              "note": "Registry compatibility verified"
+            }
+          ]
+        })",
+        "etag-compat"
+    };
+    http.routes["https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/dist/tagged.json"] = {
+        200, R"({"generatedAt":"2099-01-01T00:00:00Z","repositories":[]})", "etag-snap"
+    };
+    http.routes["https://raw.githubusercontent.com/crested-ezios/DocsTest/main/README.md"] = {
+        200, "English Default README", ""
+    };
+    http.routes["https://raw.githubusercontent.com/crested-ezios/DocsTest/main/README.zh-CN.md"] = {
+        200, "简体中文 README", ""
+    };
+    http.routes["https://raw.githubusercontent.com/crested-ezios/DocsTest/main/CHANGELOG.md"] = {
+        200, "## v1.0.0\nInitial release", ""
+    };
+
+    // 1. Refresh populates catalog-cache.json on disk.
+    {
+        GakuMarket::WebPanel::HostHooks hooks;
+        hooks.localRoot = localRoot;
+        hooks.dataRoot = dataRoot;
+        GakuMarket::WebPanel::Bridge b1(http, std::move(hooks), true);
+        const auto ref = json::parse(b1.HandleMessageForTest(
+            R"({"v":1,"type":"request","id":1,"method":"catalog.refresh","params":{}})"));
+        CHECK(ref["ok"] == true);
+        CHECK(std::filesystem::exists(dataRoot / L"catalog-cache.json"));
+    }
+
+    // 2. Restarting Bridge with zero network calls immediately restores gaku.docs-test from catalog-cache.json!
+    http.recordedRequests.clear();
+    {
+        std::vector<std::pair<std::string, json>> events;
+        GakuMarket::WebPanel::HostHooks hooks;
+        hooks.localRoot = localRoot;
+        hooks.dataRoot = dataRoot;
+        GakuMarket::WebPanel::Bridge b2(http, std::move(hooks), true);
+        b2.SetEventSink([](void* ud, const char* evtJson) {
+            auto* ev = static_cast<std::vector<std::pair<std::string, json>>*>(ud);
+            const auto doc = json::parse(evtJson);
+            ev->emplace_back(doc.value("name", ""), doc["payload"]);
+        }, &events);
+        b2.OnShow();
+        b2.OnUiTick();
+
+        CHECK(http.recordedRequests.empty()); // Zero network I/O on startup!
+        const auto st = json::parse(b2.HandleMessageForTest(
+            R"({"v":1,"type":"request","id":2,"method":"state.get","params":{}})"));
+        bool foundDocsTest = false;
+        for (const auto& c : st["result"]["catalog"]) {
+            if (c["id"] == "gaku.docs-test") {
+                foundDocsTest = true;
+                CHECK(c["localizedReadmes"]["zh-CN"] == "README.zh-CN.md");
+                CHECK(c["compatibility"]["source"] == "registry");
+                CHECK(c["compatibility"]["status"] == "compatible");
+            }
+            if (c["id"] == "gaku.market") {
+                CHECK(c["compatibility"]["source"] == "manifest");
+            }
+        }
+        CHECK(foundDocsTest);
+
+        // 3. Request detail in "en" -> fetches ONLY README.md + CHANGELOG.md (NOT README.zh-CN.md!).
+        events.clear();
+        http.recordedRequests.clear();
+        const auto detEn = json::parse(b2.HandleMessageForTest(
+            R"({"v":1,"type":"request","id":3,"method":"catalog.getDetail","params":{"packageId":"gaku.docs-test","lang":"en","requestId":"req-en"}})"));
+        CHECK(detEn["ok"] == true);
+        CHECK(detEn["result"]["loading"] == true);
+        bool sawLoadedEn = false;
+        for (const auto& [name, payload] : events) {
+            if (name == "detail.loaded" && payload.value("requestId", "") == "req-en") {
+                sawLoadedEn = true;
+                CHECK(payload["entry"]["readmeByLang"]["en"] == "English Default README");
+                CHECK(payload["entry"]["readmeByLang"]["default"] == "English Default README");
+                CHECK(!payload["entry"]["readmeByLang"].contains("zh-CN"));
+            }
+        }
+        CHECK(sawLoadedEn);
+        for (const auto& [url, _] : http.recordedRequests) {
+            CHECK(url.find("README.zh-CN.md") == std::string::npos);
+        }
+
+        // Repeating "en" returns immediately with loading=false and 0 HTTP calls.
+        http.recordedRequests.clear();
+        const auto detEnCached = json::parse(b2.HandleMessageForTest(
+            R"({"v":1,"type":"request","id":4,"method":"catalog.getDetail","params":{"packageId":"gaku.docs-test","lang":"en","requestId":"req-en-2"}})"));
+        CHECK(detEnCached["result"]["loading"] == false);
+        CHECK(http.recordedRequests.empty());
+
+        // Switching to "zh-CN" fetches ONLY README.zh-CN.md on demand.
+        events.clear();
+        http.recordedRequests.clear();
+        const auto detZh = json::parse(b2.HandleMessageForTest(
+            R"({"v":1,"type":"request","id":5,"method":"catalog.getDetail","params":{"packageId":"gaku.docs-test","lang":"zh-CN","requestId":"req-zh"}})"));
+        CHECK(detZh["result"]["loading"] == true);
+        CHECK(http.recordedRequests.size() == 1);
+        CHECK(http.recordedRequests[0].first.find("README.zh-CN.md") != std::string::npos);
+        bool sawLoadedZh = false;
+        for (const auto& [name, payload] : events) {
+            if (name == "detail.loaded" && payload.value("requestId", "") == "req-zh") {
+                sawLoadedZh = true;
+                CHECK(payload["entry"]["readmeByLang"]["zh-CN"] == "简体中文 README");
+            }
+        }
+        CHECK(sawLoadedZh);
+
+        // Switching to "ja" (missing on repo) records attemptedReadmeLangs and avoids re-fetching 404.
+        http.recordedRequests.clear();
+        events.clear();
+        const auto detJa = json::parse(b2.HandleMessageForTest(
+            R"({"v":1,"type":"request","id":6,"method":"catalog.getDetail","params":{"packageId":"gaku.docs-test","lang":"ja","requestId":"req-ja"}})"));
+        CHECK(detJa["result"]["loading"] == true);
+        http.recordedRequests.clear();
+        const auto detJaAgain = json::parse(b2.HandleMessageForTest(
+            R"({"v":1,"type":"request","id":7,"method":"catalog.getDetail","params":{"packageId":"gaku.docs-test","lang":"ja","requestId":"req-ja-2"}})"));
+        CHECK(detJaAgain["result"]["loading"] == false);
+        CHECK(http.recordedRequests.empty());
+
+        // 4. CancelToken aborts mid-fetch without mutating entry or emitting detail.loaded.
+        CatalogEntry cancelEntry;
+        cancelEntry.manifest.id = "gaku.cancel-test";
+        cancelEntry.repoFullName = "crested-ezios/CancelTest";
+        cancelEntry.defaultBranch = "main";
+        auto cancelToken = std::make_shared<GakuMarket::Network::CancelToken>();
+        http.onRequest = [&](const std::string&, const GakuMarket::Network::HttpRequestOptions&) {
+            cancelToken->Cancel();
+        };
+        const bool completed = FetchEntryDocs(http, MarketConfig{}, dataRoot, cancelEntry, "en", cancelToken);
+        http.onRequest = nullptr;
+        CHECK(!completed);
+        CHECK(cancelEntry.readmeByLang.empty());
+        CHECK(cancelEntry.attemptedReadmeLangs.empty());
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1098,6 +1306,7 @@ int main() {
     RUN_TEST(TestDependencyConflictAndOwnershipResolver);
     RUN_TEST(TestBridgeAndStagingEndToEnd);
     RUN_TEST(TestForkIdentityChannelSortingAndReplacement);
+    RUN_TEST(TestStartupCatalogCacheAndAsyncMultiLangDetail);
 
     std::cout << "GakuMarket native tests: " << g_passed << " passed, " << g_failed << " failed.\n";
     return g_failed == 0 ? 0 : 1;

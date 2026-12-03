@@ -3,14 +3,30 @@
 
 #include "MarketTypes.hpp"
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace GakuMarket::Network {
+
+class CancelToken {
+public:
+    void Cancel() noexcept;
+    bool IsCancelled() const noexcept { return cancelled_.load(std::memory_order_acquire); }
+    bool AttachRequestHandle(void* handle) noexcept;
+    bool DetachRequestHandle(void* handle) noexcept;
+
+private:
+    std::atomic<bool> cancelled_{false};
+    std::mutex mutex_;
+    void* activeRequest_{nullptr};
+};
 
 struct MirrorRewriteResult {
     std::string effectiveUrl;
@@ -24,12 +40,14 @@ struct HttpRequestOptions {
     bool allowMirror{true};
     bool allowAuth{true};
     uint32_t timeoutMs{15000};
+    std::shared_ptr<CancelToken> cancelToken;
 };
 
 struct HttpResponse {
     bool ok{false};
     int statusCode{0};
     bool notModified{false};
+    bool cancelled{false};
     std::string body;
     std::string etag;
     std::string effectiveUrl;

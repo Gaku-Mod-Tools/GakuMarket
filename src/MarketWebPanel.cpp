@@ -64,6 +64,7 @@ json SerializeCatalogEntry(const CatalogEntry& e, bool includeDocs, const Market
     j["localizedNames"] = e.manifest.localizedNames;
     j["summary"] = e.manifest.summary;
     j["localizedSummaries"] = e.manifest.localizedSummaries;
+    j["localizedReadmes"] = e.manifest.localizedReadmes;
     j["version"] = e.manifest.version;
     j["icon"] = e.manifest.icon;
     j["iconDark"] = e.manifest.iconDark;
@@ -130,6 +131,20 @@ json SerializeCatalogEntry(const CatalogEntry& e, bool includeDocs, const Market
         {"severity", e.withdrawn.severity}
     };
 
+    json compatConfs = json::array();
+    for (const auto& c : e.compatibility.conflicts) {
+        compatConfs.push_back({{"id", c.id}, {"versionRange", c.versionRange}, {"reason", c.reason}});
+    }
+    j["compatibility"] = {
+        {"source", e.compatibility.source.empty() ? "manifest" : e.compatibility.source},
+        {"status", e.compatibility.status},
+        {"minLoaderVersion", e.compatibility.minLoaderVersion},
+        {"abiVersion", e.compatibility.abiVersion},
+        {"conflicts", std::move(compatConfs)},
+        {"note", e.compatibility.note},
+        {"localizedNotes", e.compatibility.localizedNotes}
+    };
+
     json sourcesArr = json::array();
     for (const auto& s : e.allSources) {
         json sRels = json::array();
@@ -152,9 +167,22 @@ json SerializeCatalogEntry(const CatalogEntry& e, bool includeDocs, const Market
 
     if (includeDocs) {
         j["readmeByLang"] = e.readmeByLang;
+        j["attemptedReadmeLangs"] = e.attemptedReadmeLangs;
         j["changelog"] = e.changelog;
+        j["changelogFetched"] = e.changelogFetched;
     }
     return j;
+}
+
+std::string NormalizeDetailLangKey(std::string_view raw) {
+    const std::string lower = Utils::ToLowerAscii(Utils::TrimAsciiView(raw));
+    if (lower.empty()) return {};
+    if (lower == "zh-cn" || lower == "zh-hans" || lower == "zh" || lower == "zh_cn") return "zh-CN";
+    if (lower == "zh-tw" || lower == "zh-hant" || lower == "zh-hk" || lower == "zh_tw") return "zh-TW";
+    if (lower == "ja" || lower == "ja-jp") return "ja";
+    if (lower == "en" || lower == "en-us" || lower == "en-gb") return "en";
+    if (lower == "default") return "default";
+    return std::string(Utils::TrimAsciiView(raw));
 }
 
 json SerializeReceipt(const InstallReceipt& r) {
@@ -233,16 +261,27 @@ Bridge::Bridge(Network::IHttpTransport& transport, HostHooks hooks, bool syncWor
     Catalog::LoadConfig(hooks_.dataRoot, config_);
     receipts_ = Catalog::LoadAllReceipts(hooks_.dataRoot);
     autoStageHistory_ = Catalog::LoadAutoStageHistory(hooks_.dataRoot);
-    auto seeds = Catalog::BuildOfficialSeedItems();
-    catalog_ = Catalog::MergeCatalogSources(seeds, {});
+
+    Catalog::CachedCatalogSnapshot cached;
+    if (Catalog::LoadCatalogCache(hooks_.dataRoot, cached) && !cached.entries.empty()) {
+        catalog_ = std::move(cached.entries);
+        snapshotGeneratedAtUtc_ = std::move(cached.snapshotGeneratedAtUtc);
+        snapshotStale_ = cached.snapshotStale;
+        usedLiveGithubScan_ = cached.usedLiveGithubScan;
+    } else {
+        auto seeds = Catalog::BuildOfficialSeedItems();
+        catalog_ = Catalog::MergeCatalogSources(seeds, {});
+    }
     Catalog::SyncCatalogManifests(hooks_.dataRoot, catalog_);
 
     if (!syncWorkerForTest_) {
         StartWorkerIfNeeded();
+        StartDocWorkerIfNeeded();
     }
 }
 
 Bridge::~Bridge() {
+    StopDocWorker();
     StopWorker();
 }
 
@@ -331,6 +370,74 @@ void Bridge::EnqueueJob(
     workerCv_.notify_one();
 }
 
+void Bridge::StartDocWorkerIfNeeded() {
+    std::lock_guard<std::mutex> lock(docMutex_);
+    if (!docThread_.joinable()) {
+        docStop_ = false;
+        docThread_ = std::thread([this]() { DocWorkerLoop(); });
+    }
+}
+
+void Bridge::StopDocWorker() {
+    std::shared_ptr<Network::CancelToken> toCancel;
+    {
+        std::lock_guard<std::mutex> lock(docMutex_);
+        docStop_ = true;
+        docQueue_.clear();
+        toCancel = std::move(activeDocCancel_);
+        activeDocRequestId_.clear();
+    }
+    if (toCancel) {
+        toCancel->Cancel();
+    }
+    docCv_.notify_all();
+    if (docThread_.joinable()) {
+        docThread_.join();
+    }
+}
+
+void Bridge::DocWorkerLoop() {
+    for (;;) {
+        std::function<void()> task;
+        {
+            std::unique_lock<std::mutex> lock(docMutex_);
+            docCv_.wait(lock, [this]() { return docStop_ || !docQueue_.empty(); });
+            if (docStop_ && docQueue_.empty()) break;
+            task = std::move(docQueue_.front());
+            docQueue_.pop_front();
+        }
+        if (task) task();
+    }
+}
+
+void Bridge::CancelActiveDoc(const std::string& onlyRequestId) {
+    std::shared_ptr<Network::CancelToken> toCancel;
+    std::string cancelledId;
+    {
+        std::lock_guard<std::mutex> lock(docMutex_);
+        if (!onlyRequestId.empty() && activeDocRequestId_ != onlyRequestId) {
+            return;
+        }
+        cancelledId = activeDocRequestId_;
+        toCancel = std::move(activeDocCancel_);
+        activeDocRequestId_.clear();
+        docQueue_.clear();
+    }
+    if (toCancel) {
+        toCancel->Cancel();
+    }
+    std::lock_guard<std::mutex> slock(stateMutex_);
+    if (onlyRequestId.empty() && cancelledId.empty()) {
+        pendingDetailEvents_.clear();
+    } else {
+        const std::string& targetId = onlyRequestId.empty() ? cancelledId : onlyRequestId;
+        pendingDetailEvents_.erase(
+            std::remove_if(pendingDetailEvents_.begin(), pendingDetailEvents_.end(),
+                [&](const PendingDetailEvent& e) { return e.requestId == targetId; }),
+            pendingDetailEvents_.end());
+    }
+}
+
 GakuStatus Bridge::GetAssets(GakuWebPanelAssetsV1* output) {
     if (!output) return GAKU_E_INVALID_ARGUMENT;
     if (closed_.load(std::memory_order_acquire)) return GAKU_E_SHUTTING_DOWN;
@@ -391,6 +498,7 @@ void Bridge::OnUiTick() {
 
 void Bridge::OnShutdown() {
     if (closed_.load(std::memory_order_acquire)) return;
+    CancelActiveDoc();
     Emit("bridge.closed", "{\"reason\":\"service-shutdown\"}");
     visible_ = false;
     textInputActive_.store(false, std::memory_order_release);
@@ -410,6 +518,7 @@ void Bridge::OnShutdown() {
 void Bridge::Invalidate() {
     closed_.store(true, std::memory_order_release);
     textInputActive_.store(false, std::memory_order_release);
+    StopDocWorker();
     StopWorker();
     std::lock_guard<std::mutex> lock(sinkMutex_);
     sink_ = nullptr;
@@ -729,8 +838,19 @@ CmdResult Bridge::Dispatch(const std::string& method, const std::string& paramsJ
     if (method == "catalog.getDetail") {
         const std::string pkgId = params.value("packageId", "");
         const std::string repoFullName = params.value("repoFullName", "");
-        const std::string lang = params.value("lang", "");
+        const std::string rawLang = params.value("lang", "");
+        std::string reqId = params.value("requestId", "");
         if (pkgId.empty()) return CmdResult::Err("invalid_params", "packageId is required");
+
+        if (reqId.empty()) {
+            static std::atomic<uint64_t> detailSeq{1};
+            reqId = "detail-" + std::to_string(detailSeq.fetch_add(1, std::memory_order_relaxed));
+        }
+
+        const std::string normLang = [&]() {
+            const std::string norm = NormalizeDetailLangKey(rawLang.empty() ? ResolveHostLanguage() : rawLang);
+            return norm.empty() ? std::string("zh-CN") : norm;
+        }();
 
         auto matchesEntry = [&](const CatalogEntry& e) {
             if (e.manifest.id != pkgId) return false;
@@ -756,19 +876,128 @@ CmdResult Bridge::Dispatch(const std::string& method, const std::string& paramsJ
         }
         if (!hasFound) return CmdResult::Err("not_found", "Package not found: " + pkgId);
 
-        const std::string useLang = lang.empty() ? ResolveHostLanguage() : lang;
-        if (found.readmeByLang.empty() || found.changelog.empty()) {
-            Catalog::FetchEntryDocs(transport_, cfgCopy, hooks_.dataRoot, found, useLang);
-            std::lock_guard<std::mutex> lock(stateMutex_);
-            for (auto& e : catalog_) {
-                if (matchesEntry(e)) {
-                    e.readmeByLang = found.readmeByLang;
-                    e.changelog = found.changelog;
-                    break;
+        auto hasLangOrAttempted = [&](const std::string& l) {
+            if (found.readmeByLang.count(l) > 0) return true;
+            return std::find(found.attemptedReadmeLangs.begin(), found.attemptedReadmeLangs.end(), l) !=
+                   found.attemptedReadmeLangs.end();
+        };
+        const bool docsReady =
+            hasLangOrAttempted(normLang) &&
+            hasLangOrAttempted("default") &&
+            (found.changelogFetched || !found.changelog.empty());
+
+        CancelActiveDoc();
+
+        if (docsReady) {
+            return CmdResult::Ok(json({
+                {"requestId", reqId},
+                {"loading", false},
+                {"entry", SerializeCatalogEntry(found, true, cfgCopy)}
+            }).dump());
+        }
+
+        auto token = std::make_shared<Network::CancelToken>();
+        {
+            std::lock_guard<std::mutex> lock(docMutex_);
+            activeDocCancel_ = token;
+            activeDocRequestId_ = reqId;
+        }
+
+        auto docTask = [this, pkgId, repoFullName, normLang, reqId, cfgCopy, found, token]() mutable {
+            if (token->IsCancelled()) return;
+            bool completed = false;
+            std::string errMsg;
+            try {
+                completed = Catalog::FetchEntryDocs(
+                    transport_, cfgCopy, hooks_.dataRoot, found, normLang, token);
+            } catch (const std::exception& ex) {
+                errMsg = ex.what();
+            } catch (...) {
+                errMsg = "Unhandled detail fetch exception";
+            }
+
+            if (token->IsCancelled()) return;
+
+            bool stillActive = false;
+            {
+                std::lock_guard<std::mutex> dlock(docMutex_);
+                stillActive = (!token->IsCancelled() && activeDocRequestId_ == reqId);
+                if (stillActive) {
+                    activeDocCancel_.reset();
+                    activeDocRequestId_.clear();
                 }
             }
+            if (!stillActive) return;
+
+            if (completed) {
+                std::lock_guard<std::mutex> slock(stateMutex_);
+                for (auto& e : catalog_) {
+                    if (e.manifest.id == pkgId &&
+                        (repoFullName.empty() || Utils::IEqualsAscii(e.repoFullName, repoFullName))) {
+                        for (const auto& [k, v] : found.readmeByLang) {
+                            e.readmeByLang[k] = v;
+                        }
+                        for (const auto& al : found.attemptedReadmeLangs) {
+                            if (std::find(e.attemptedReadmeLangs.begin(), e.attemptedReadmeLangs.end(), al) ==
+                                e.attemptedReadmeLangs.end()) {
+                                e.attemptedReadmeLangs.push_back(al);
+                            }
+                        }
+                        if (!found.changelog.empty()) e.changelog = found.changelog;
+                        if (found.changelogFetched) e.changelogFetched = true;
+                        found = e;
+                        break;
+                    }
+                }
+                pendingDetailEvents_.push_back({
+                    reqId,
+                    "detail.loaded",
+                    json({
+                        {"requestId", reqId},
+                        {"packageId", pkgId},
+                        {"repoFullName", found.repoFullName},
+                        {"lang", normLang},
+                        {"entry", SerializeCatalogEntry(found, true, cfgCopy)}
+                    }).dump()
+                });
+            } else {
+                std::lock_guard<std::mutex> slock(stateMutex_);
+                pendingDetailEvents_.push_back({
+                    reqId,
+                    "detail.failed",
+                    json({
+                        {"requestId", reqId},
+                        {"packageId", pkgId},
+                        {"repoFullName", found.repoFullName},
+                        {"lang", normLang},
+                        {"error", errMsg.empty() ? "Failed to fetch plugin documentation" : errMsg}
+                    }).dump()
+                });
+            }
+        };
+
+        if (syncWorkerForTest_) {
+            docTask();
+            Tick();
+        } else {
+            StartDocWorkerIfNeeded();
+            {
+                std::lock_guard<std::mutex> lock(docMutex_);
+                docQueue_.push_back(std::move(docTask));
+            }
+            docCv_.notify_one();
         }
-        return CmdResult::Ok(SerializeCatalogEntry(found, true, cfgCopy).dump());
+
+        return CmdResult::Ok(json({
+            {"requestId", reqId},
+            {"loading", true},
+            {"entry", SerializeCatalogEntry(found, true, cfgCopy)}
+        }).dump());
+    }
+    if (method == "catalog.cancelDetail") {
+        const std::string reqId = params.value("requestId", "");
+        CancelActiveDoc(reqId);
+        return CmdResult::Ok("{\"cancelled\":true}");
     }
     if (method == "package.planInstall") {
         const std::string pkgId = params.value("packageId", "");
@@ -1193,10 +1422,13 @@ CmdResult Bridge::Dispatch(const std::string& method, const std::string& paramsJ
 
 void Bridge::Tick() {
     std::vector<PendingJobNotice> notices;
+    std::vector<PendingDetailEvent> detailEvents;
     {
         std::lock_guard<std::mutex> lock(stateMutex_);
         notices = std::move(pendingNotices_);
         pendingNotices_.clear();
+        detailEvents = std::move(pendingDetailEvents_);
+        pendingDetailEvents_.clear();
     }
     for (const auto& n : notices) {
         Emit("job.completed", json({
@@ -1205,6 +1437,9 @@ void Bridge::Tick() {
             {"ok", n.ok},
             {"message", n.message}
         }).dump());
+    }
+    for (const auto& de : detailEvents) {
+        Emit(de.eventName, de.payloadJson);
     }
 
     if (!visible_ && !baselinePending_ && !stateDirty_.load(std::memory_order_acquire)) {

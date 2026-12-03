@@ -34,7 +34,7 @@ export default {
           "var(--gaku-font-sans, 'Microsoft YaHei UI', 'PingFang SC', 'Segoe UI', system-ui, -apple-system, sans-serif)",
         ],
         mono: [
-          "var(--gaku-font-mono, 'Cascadia Mono', 'Consolas', 'JetBrains Mono', monospace)",
+          "var(--gaku-font-mono, 'Cascadia Mono', 'Consolas', 'JetBrains Mono', 'Microsoft YaHei UI', monospace)",
         ],
       },
       fontSize: {

@@ -6,6 +6,7 @@
 
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -19,6 +20,8 @@ inline constexpr const char* kCuratedFeedUrl =
     "https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/curated.json";
 inline constexpr const char* kWithdrawnFeedUrl =
     "https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/withdrawn.json";
+inline constexpr const char* kCompatibilityFeedUrl =
+    "https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/compatibility.json";
 inline constexpr const char* kTaggedSnapshotUrl =
     "https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/dist/tagged.json";
 
@@ -50,11 +53,18 @@ bool ParseWithdrawnJsonText(
     std::unordered_map<std::string, WithdrawnInfo>& outWithdrawn,
     std::string& outError);
 
-// Merges all provenance sources, deduplicating by id using highest-trust tier (lowest rank),
-// preserving ALL provenance sources, and applying withdrawn overrides.
+// Parses compatibility.json
+bool ParseCompatibilityJsonText(
+    const std::string& jsonText,
+    std::unordered_map<std::string, CompatibilityInfo>& outCompatibility,
+    std::string& outError);
+
+// Merges all provenance sources, deduplicating by (id, repoFullName) using highest-trust tier (lowest rank),
+// preserving ALL provenance sources, and applying withdrawn & compatibility overrides.
 std::vector<CatalogEntry> MergeCatalogSources(
     const std::vector<std::pair<PluginManifest, ProvenanceSource>>& items,
-    const std::unordered_map<std::string, WithdrawnInfo>& withdrawnMap);
+    const std::unordered_map<std::string, WithdrawnInfo>& withdrawnMap,
+    const std::unordered_map<std::string, CompatibilityInfo>& compatibilityMap = {});
 
 // Origin Pinning check
 OriginPinStatus CheckOriginPinning(
@@ -127,12 +137,30 @@ RefreshResult RefreshCatalogFromNetwork(
     bool forceLiveGithubScan,
     bool forceHttpRefresh);
 
-// Fetch multi-language README (zh-CN, en, ja) and changelog for a catalog entry.
-void FetchEntryDocs(
+// Persistent local catalog cache (zero network I/O on startup)
+struct CachedCatalogSnapshot {
+    std::vector<CatalogEntry> entries;
+    std::string snapshotGeneratedAtUtc;
+    bool snapshotStale{false};
+    bool usedLiveGithubScan{false};
+};
+
+bool SaveCatalogCache(
+    const std::filesystem::path& dataRoot,
+    const CachedCatalogSnapshot& snapshot,
+    std::string& outError);
+bool LoadCatalogCache(
+    const std::filesystem::path& dataRoot,
+    CachedCatalogSnapshot& outSnapshot);
+
+// Fetch multi-language README (zh-CN, zh-TW, en, ja) and changelog for a catalog entry.
+// Returns false if cancelled via cancelToken.
+bool FetchEntryDocs(
     Network::IHttpTransport& transport,
     const MarketConfig& config,
     const std::filesystem::path& dataRoot,
     CatalogEntry& entry,
-    const std::string& preferredLang);
+    const std::string& preferredLang,
+    const std::shared_ptr<Network::CancelToken>& cancelToken = nullptr);
 
 } // namespace GakuMarket::Catalog

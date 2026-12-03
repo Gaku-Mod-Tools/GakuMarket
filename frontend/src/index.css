@@ -3,6 +3,20 @@
 @tailwind utilities;
 
 @layer base {
+  :where(:root) {
+    --gaku-font-sans: 'Microsoft YaHei UI', 'PingFang SC', 'Segoe UI', system-ui, -apple-system, sans-serif;
+    --gaku-font-mono: 'Cascadia Mono', 'Consolas', 'JetBrains Mono', 'Microsoft YaHei UI', monospace;
+    --gaku-text-micro: 11px;
+    --gaku-text-xs: 12px;
+    --gaku-text-sm: 13px;
+    --gaku-text-base: 14px;
+    --gaku-text-md: 15px;
+    --gaku-text-lg: 18px;
+    --gaku-text-title: 22px;
+    --gaku-row-height: 56px;
+    --gaku-control-height: 34px;
+  }
+
   :root,
   [data-theme='dark'],
   [data-gaku-theme='dark'] {
@@ -182,6 +196,15 @@
     font-size: var(--gaku-text-base, 14px);
     line-height: 1.5;
   }
+  h1,
+  h2,
+  h3,
+  h4 {
+    text-wrap: balance;
+  }
+  p {
+    text-wrap: pretty;
+  }
   * {
     scrollbar-width: thin;
     scrollbar-color: hsl(var(--border)) transparent;
@@ -197,4 +220,17 @@
     background-color: hsl(var(--border));
     border-radius: 9999px;
   }
+}
+
+@keyframes gaku-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+.animate-gaku-progress {
+  animation: gaku-indeterminate 1.2s ease-in-out infinite;
 }

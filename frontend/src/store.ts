@@ -26,6 +26,9 @@ export interface MarketStoreState {
   supportedMethods: string[]
   snapshot: MarketSnapshot | null
   selectedDetail: CatalogEntry | null
+  detailLoading: boolean
+  detailRequestId: string | null
+  detailError: string | null
   activePlan: InstallPlan | null
   appearance: MarketAppearance
 }
@@ -39,6 +42,9 @@ const INITIAL: MarketStoreState = {
   supportedMethods: [],
   snapshot: null,
   selectedDetail: null,
+  detailLoading: false,
+  detailRequestId: null,
+  detailError: null,
   activePlan: null,
   appearance: { theme: 0, uiScale: 1 },
 }
@@ -47,10 +53,22 @@ function errorDetail(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
+function isSameCatalogEntry(a: CatalogEntry, b: CatalogEntry): boolean {
+  if (a.entryKey && b.entryKey) {
+    return a.entryKey.toLowerCase() === b.entryKey.toLowerCase()
+  }
+  return (
+    a.id === b.id &&
+    (a.repoFullName ?? '').toLowerCase() === (b.repoFullName ?? '').toLowerCase()
+  )
+}
+
 class MarketStore {
   private state: MarketStoreState = INITIAL
   private readonly listeners = new Set<() => void>()
   private unsubs: Array<() => void> = []
+  private detailAbort: AbortController | null = null
+  private detailSeq = 0
 
   getSnapshot = (): MarketStoreState => this.state
 
@@ -77,7 +95,37 @@ class MarketStore {
   }
 
   closeDetail(): void {
-    this.setState({ selectedDetail: null, activePlan: null })
+    this.cancelInFlightDetail()
+    this.setState({
+      selectedDetail: null,
+      activePlan: null,
+      detailLoading: false,
+      detailRequestId: null,
+      detailError: null,
+    })
+  }
+
+  private cancelInFlightDetail(): void {
+    if (this.detailAbort) {
+      this.detailAbort.abort()
+      this.detailAbort = null
+    }
+    const reqId = this.state.detailRequestId
+    if (reqId) {
+      const bridge = getMarketBridge()
+      void bridge?.request('catalog.cancelDetail', { requestId: reqId }).catch(() => {})
+    }
+  }
+
+  private mergeDetailEntry(entry: CatalogEntry): Partial<MarketStoreState> {
+    const patch: Partial<MarketStoreState> = { selectedDetail: entry }
+    if (this.state.snapshot) {
+      const nextCatalog = this.state.snapshot.catalog.map((item) =>
+        isSameCatalogEntry(item, entry) ? { ...item, ...entry } : item,
+      )
+      patch.snapshot = { ...this.state.snapshot, catalog: nextCatalog }
+    }
+    return patch
   }
 
   async start(): Promise<void> {
@@ -113,6 +161,25 @@ class MarketStore {
       bridge.on('job.completed', (job) => {
         this.setState({
           notice: { kind: job.ok ? 'success' : 'error', text: job.message },
+        })
+      }),
+      bridge.on('detail.loaded', (evt) => {
+        if (!evt.requestId || evt.requestId !== this.state.detailRequestId) return
+        this.detailAbort = null
+        this.setState({
+          ...this.mergeDetailEntry(evt.entry),
+          detailLoading: false,
+          detailRequestId: null,
+          detailError: null,
+        })
+      }),
+      bridge.on('detail.failed', (evt) => {
+        if (!evt.requestId || evt.requestId !== this.state.detailRequestId) return
+        this.detailAbort = null
+        this.setState({
+          detailLoading: false,
+          detailRequestId: null,
+          detailError: evt.error,
         })
       }),
       bridge.on('bridge.closed', () => {
@@ -154,10 +221,21 @@ class MarketStore {
     }
   }
 
-  async openDetail(packageId: string, repoFullName?: string): Promise<void> {
+  async openDetail(packageId: string, repoFullName?: string, requestedLang?: UiLanguage): Promise<void> {
     const bridge = getMarketBridge()
     if (!bridge) return
+
+    this.cancelInFlightDetail()
+
+    const existingOpen =
+      this.state.selectedDetail &&
+      this.state.selectedDetail.id === packageId &&
+      (!repoFullName || (this.state.selectedDetail.repoFullName ?? '').toLowerCase() === repoFullName.toLowerCase())
+        ? this.state.selectedDetail
+        : null
+
     const localMatch =
+      existingOpen ??
       this.state.snapshot?.catalog.find(
         (c) =>
           c.id === packageId &&
@@ -165,19 +243,68 @@ class MarketStore {
       ) ??
       this.state.snapshot?.catalog.find((c) => c.id === packageId) ??
       null
-    this.setState({ selectedDetail: localMatch, activePlan: null })
+
+    const requestId = `detail-${++this.detailSeq}`
+    const ctrl = new AbortController()
+    this.detailAbort = ctrl
+    const lang = requestedLang ?? this.getLang()
+
+    this.setState({
+      selectedDetail: localMatch,
+      activePlan: existingOpen ? this.state.activePlan : null,
+      detailLoading: true,
+      detailRequestId: requestId,
+      detailError: null,
+    })
+
     try {
-      const detail = await bridge.request('catalog.getDetail', {
-        packageId,
-        ...(repoFullName ? { repoFullName } : {}),
-        lang: this.getLang(),
-      })
-      this.setState({ selectedDetail: detail })
+      const res = await bridge.request(
+        'catalog.getDetail',
+        {
+          packageId,
+          ...(repoFullName ? { repoFullName } : {}),
+          lang,
+          requestId,
+        },
+        { signal: ctrl.signal },
+      )
+      if (ctrl.signal.aborted || this.state.detailRequestId !== requestId) return
+      if (res.loading) {
+        this.setState({
+          selectedDetail: res.entry,
+          detailLoading: true,
+        })
+      } else {
+        this.detailAbort = null
+        this.setState({
+          ...this.mergeDetailEntry(res.entry),
+          detailLoading: false,
+          detailRequestId: null,
+          detailError: null,
+        })
+      }
     } catch (err) {
+      if (ctrl.signal.aborted || this.state.detailRequestId !== requestId) return
+      const code = (err as { code?: string } | null)?.code
+      if (code === 'cancelled') return
+      this.detailAbort = null
+      const msg = errorDetail(err)
       this.setState({
-        notice: { kind: 'error', text: tf(this.getLang(), 'errOpenDetail', { detail: errorDetail(err) }) },
+        detailLoading: false,
+        detailRequestId: null,
+        detailError: msg,
+        notice: { kind: 'error', text: tf(this.getLang(), 'errOpenDetail', { detail: msg }) },
       })
     }
+  }
+
+  async fetchDetailLang(targetLang: UiLanguage): Promise<void> {
+    const cur = this.state.selectedDetail
+    if (!cur) return
+    const alreadyHas = Boolean(cur.readmeByLang?.[targetLang])
+    const alreadyAttempted = Boolean(cur.attemptedReadmeLangs?.includes(targetLang))
+    if (alreadyHas || alreadyAttempted) return
+    await this.openDetail(cur.id, cur.repoFullName, targetLang)
   }
 
   async planInstall(
@@ -430,6 +557,7 @@ class MarketStore {
   }
 
   private cleanup(): void {
+    this.cancelInFlightDetail()
     for (const u of this.unsubs) u()
     this.unsubs = []
   }

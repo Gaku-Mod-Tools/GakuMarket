@@ -186,6 +186,7 @@ struct PluginManifest {
     std::map<std::string, std::string> localizedNames;
     std::string summary;
     std::map<std::string, std::string> localizedSummaries;
+    std::map<std::string, std::string> localizedReadmes;
     std::string version;
     std::vector<std::string> authors;
     std::vector<std::string> maintainers;
@@ -248,6 +249,16 @@ struct WithdrawnInfo {
     std::string severity{"high"}; // "high" | "deprecated"
 };
 
+struct CompatibilityInfo {
+    std::string source{"manifest"}; // "registry" | "manifest"
+    std::string status;             // "" | "compatible" | "conflict"
+    std::string minLoaderVersion;
+    uint32_t abiVersion{0};
+    std::vector<ManifestConflict> conflicts;
+    std::string note;
+    std::map<std::string, std::string> localizedNotes;
+};
+
 struct CatalogEntry {
     PluginManifest manifest;
     std::string entryKey;
@@ -263,8 +274,11 @@ struct CatalogEntry {
     bool hasRelease{false};
     bool unreviewed{false};
     WithdrawnInfo withdrawn;
-    std::map<std::string, std::string> readmeByLang; // "zh-CN", "en", "ja", "default"
+    CompatibilityInfo compatibility;
+    std::map<std::string, std::string> readmeByLang; // "zh-CN", "zh-TW", "en", "ja", "default"
+    std::vector<std::string> attemptedReadmeLangs;
     std::string changelog;
+    bool changelogFetched{false};
     OwnerProfile owner;
     uint32_t stars{0};
     std::string addedAtUtc;
