@@ -47,15 +47,28 @@ json SerializeRelease(const ReleaseAssetInfo& r) {
     };
 }
 
-json SerializeCatalogEntry(const CatalogEntry& e, bool includeDocs) {
+json SerializeCatalogEntry(const CatalogEntry& e, bool includeDocs, const MarketConfig& config) {
+    auto rewriteIcon = [&](const std::string& raw) -> std::string {
+        if (raw.empty()) return {};
+        return Network::RewriteUrlForMirror(raw, config.chinaMirrorEnabled, config.mirrorPrefix).effectiveUrl;
+    };
+
     json j;
     j["id"] = e.manifest.id;
+    j["entryKey"] = e.entryKey.empty() ? e.manifest.id : e.entryKey;
+    j["repoFullName"] = e.repoFullName;
+    j["defaultBranch"] = e.defaultBranch;
     j["kind"] = e.manifest.kind;
     j["systemPlugin"] = e.manifest.systemPlugin;
     j["name"] = e.manifest.name;
     j["localizedNames"] = e.manifest.localizedNames;
     j["summary"] = e.manifest.summary;
     j["localizedSummaries"] = e.manifest.localizedSummaries;
+    j["version"] = e.manifest.version;
+    j["icon"] = e.manifest.icon;
+    j["iconDark"] = e.manifest.iconDark;
+    j["iconUrl"] = rewriteIcon(e.iconUrl);
+    j["iconDarkUrl"] = rewriteIcon(e.iconDarkUrl);
     j["authors"] = e.manifest.authors;
     j["maintainers"] = e.manifest.maintainers;
     j["license"] = e.manifest.license;
@@ -67,6 +80,28 @@ json SerializeCatalogEntry(const CatalogEntry& e, bool includeDocs) {
     j["minLoaderVersion"] = e.manifest.minLoaderVersion;
     j["entryDll"] = e.manifest.install.entryDll;
     j["auxiliaryDlls"] = e.manifest.install.auxiliaryDlls;
+
+    if (e.manifest.upstream.has_value() && e.manifest.upstream->Present()) {
+        j["upstream"] = {
+            {"repositoryUrl", e.manifest.upstream->repositoryUrl},
+            {"relationship", e.manifest.upstream->relationship},
+            {"authors", e.manifest.upstream->authors},
+            {"baseVersion", e.manifest.upstream->baseVersion}
+        };
+    }
+
+    j["owner"] = {
+        {"login", e.owner.login},
+        {"displayName", e.owner.displayName},
+        {"avatarUrl", e.owner.avatarUrl},
+        {"profileUrl", e.owner.profileUrl}
+    };
+    j["stars"] = e.stars;
+    j["addedAtUtc"] = e.addedAtUtc;
+    j["pushedAtUtc"] = e.pushedAtUtc;
+    j["latestReleaseAtUtc"] = e.latestReleaseAtUtc;
+    j["manifestUpdatedAtUtc"] = e.manifestUpdatedAtUtc;
+    j["effectiveUpdatedAtUtc"] = e.effectiveUpdatedAtUtc;
 
     json deps = json::array();
     for (const auto& d : e.manifest.dependencies) {
@@ -83,6 +118,8 @@ json SerializeCatalogEntry(const CatalogEntry& e, bool includeDocs) {
     j["primaryTier"] = TrustTierToString(e.primaryTier);
     j["primaryFeedId"] = e.primaryFeedId;
     j["primarySourceUrl"] = e.primarySourceUrl;
+    j["distributionChannel"] = DistributionChannelToString(e.distributionChannel);
+    j["reviewStatus"] = ReviewStatusToString(e.reviewStatus);
     j["hasRelease"] = e.hasRelease;
     j["unreviewed"] = e.unreviewed;
 
@@ -129,6 +166,8 @@ json SerializeReceipt(const InstallReceipt& r) {
         {"originTier", TrustTierToString(r.originTier)},
         {"originFeedId", r.originFeedId},
         {"originUrl", r.originUrl},
+        {"repoFullName", r.repoFullName},
+        {"repositoryUrl", r.repositoryUrl},
         {"channel", ChannelToString(r.channel)},
         {"pinnedVersion", r.pinnedVersion},
         {"installedAtUtc", r.installedAtUtc},
@@ -150,6 +189,7 @@ json SerializePlan(const InstallPlan& p) {
             {"targetVersion", s.targetVersion},
             {"tier", TrustTierToString(s.tier)},
             {"feedId", s.feedId},
+            {"repoFullName", s.repoFullName},
             {"isDependency", s.isDependency},
             {"isUpdate", s.isUpdate},
             {"requiresSignature", s.requiresSignature},
@@ -159,6 +199,10 @@ json SerializePlan(const InstallPlan& p) {
     return {
         {"allowed", p.allowed},
         {"blockReason", p.blockReason},
+        {"requiresReplacement", p.requiresReplacement},
+        {"conflictingPackageId", p.conflictingPackageId},
+        {"conflictingRepo", p.conflictingRepo},
+        {"conflictingVersion", p.conflictingVersion},
         {"originPin", {
             {"pinned", p.originPin.pinned},
             {"originMatches", p.originPin.originMatches},
@@ -433,7 +477,7 @@ std::string Bridge::BuildSnapshotJson() {
 
     json catArr = json::array();
     for (const auto& e : catalog_) {
-        catArr.push_back(SerializeCatalogEntry(e, false));
+        catArr.push_back(SerializeCatalogEntry(e, false, config_));
     }
 
     json receiptsObj = json::object();
@@ -684,8 +728,17 @@ CmdResult Bridge::Dispatch(const std::string& method, const std::string& paramsJ
     }
     if (method == "catalog.getDetail") {
         const std::string pkgId = params.value("packageId", "");
+        const std::string repoFullName = params.value("repoFullName", "");
         const std::string lang = params.value("lang", "");
         if (pkgId.empty()) return CmdResult::Err("invalid_params", "packageId is required");
+
+        auto matchesEntry = [&](const CatalogEntry& e) {
+            if (e.manifest.id != pkgId) return false;
+            if (!repoFullName.empty()) {
+                return Utils::IEqualsAscii(e.repoFullName, repoFullName);
+            }
+            return true;
+        };
 
         CatalogEntry found;
         bool hasFound = false;
@@ -694,7 +747,7 @@ CmdResult Bridge::Dispatch(const std::string& method, const std::string& paramsJ
             std::lock_guard<std::mutex> lock(stateMutex_);
             cfgCopy = config_;
             for (const auto& e : catalog_) {
-                if (e.manifest.id == pkgId) {
+                if (matchesEntry(e)) {
                     found = e;
                     hasFound = true;
                     break;
@@ -708,23 +761,25 @@ CmdResult Bridge::Dispatch(const std::string& method, const std::string& paramsJ
             Catalog::FetchEntryDocs(transport_, cfgCopy, hooks_.dataRoot, found, useLang);
             std::lock_guard<std::mutex> lock(stateMutex_);
             for (auto& e : catalog_) {
-                if (e.manifest.id == pkgId) {
+                if (matchesEntry(e)) {
                     e.readmeByLang = found.readmeByLang;
                     e.changelog = found.changelog;
                     break;
                 }
             }
         }
-        return CmdResult::Ok(SerializeCatalogEntry(found, true).dump());
+        return CmdResult::Ok(SerializeCatalogEntry(found, true, cfgCopy).dump());
     }
     if (method == "package.planInstall") {
         const std::string pkgId = params.value("packageId", "");
         if (pkgId.empty()) return CmdResult::Err("invalid_params", "packageId is required");
+        const std::string repoFullName = params.value("repoFullName", "");
         const std::string reqVer = params.value("version", "");
         const std::string chStr = params.value("channel", "");
         std::optional<ReleaseChannel> chOverride;
         if (!chStr.empty()) chOverride = ChannelFromString(chStr);
         const bool confirmSwitch = params.value("confirmOriginSwitch", false);
+        const bool confirmReplace = params.value("confirmReplace", false);
         const std::string feedId = params.value("feedId", "");
 
         HostBuildSnapshot hostInfo = hooks_.getHostBuildInfo ? hooks_.getHostBuildInfo() : HostBuildSnapshot{};
@@ -733,23 +788,25 @@ CmdResult Bridge::Dispatch(const std::string& method, const std::string& paramsJ
         receipts_ = Catalog::LoadAllReceipts(hooks_.dataRoot);
         const InstallPlan plan = Catalog::ResolveInstallPlan(
             pkgId, catalog_, receipts_, localPlugins, hostInfo, config_,
-            reqVer, chOverride, confirmSwitch, feedId);
+            reqVer, chOverride, confirmSwitch, feedId, repoFullName, confirmReplace);
         return CmdResult::Ok(SerializePlan(plan).dump());
     }
     if (method == "package.install") {
         const std::string pkgId = params.value("packageId", "");
         if (pkgId.empty()) return CmdResult::Err("invalid_params", "packageId is required");
+        const std::string repoFullName = params.value("repoFullName", "");
         const std::string reqVer = params.value("version", "");
         const std::string chStr = params.value("channel", "");
         std::optional<ReleaseChannel> chOverride;
         if (!chStr.empty()) chOverride = ChannelFromString(chStr);
         const bool confirmSwitch = params.value("confirmOriginSwitch", false);
+        const bool confirmReplace = params.value("confirmReplace", false);
         const std::string feedId = params.value("feedId", "");
 
         static std::atomic<uint64_t> jobSeq{1};
         const std::string jobId = "install-" + std::to_string(jobSeq.fetch_add(1));
         EnqueueJob(jobId, "package.install",
-            [this, pkgId, reqVer, chOverride, confirmSwitch, feedId](std::string& outMsg, bool& outOk) {
+            [this, pkgId, repoFullName, reqVer, chOverride, confirmSwitch, confirmReplace, feedId](std::string& outMsg, bool& outOk) {
                 HostBuildSnapshot hostInfo = hooks_.getHostBuildInfo ? hooks_.getHostBuildInfo() : HostBuildSnapshot{};
                 std::vector<LocalPluginInfo> localPlugins = hooks_.getLocalPlugins ? hooks_.getLocalPlugins() : std::vector<LocalPluginInfo>{};
                 MarketConfig cfgCopy;
@@ -764,7 +821,7 @@ CmdResult Bridge::Dispatch(const std::string& method, const std::string& paramsJ
 
                 const InstallPlan plan = Catalog::ResolveInstallPlan(
                     pkgId, catCopy, recCopy, localPlugins, hostInfo, cfgCopy,
-                    reqVer, chOverride, confirmSwitch, feedId);
+                    reqVer, chOverride, confirmSwitch, feedId, repoFullName, confirmReplace);
                 if (!plan.allowed) {
                     outOk = false;
                     outMsg = plan.blockReason;
@@ -775,9 +832,18 @@ CmdResult Bridge::Dispatch(const std::string& method, const std::string& paramsJ
                 for (const auto& step : plan.steps) {
                     const CatalogEntry* entryPtr = nullptr;
                     for (const auto& e : catCopy) {
-                        if (e.manifest.id == step.packageId) {
+                        if (e.manifest.id == step.packageId &&
+                            (step.repoFullName.empty() || Utils::IEqualsAscii(e.repoFullName, step.repoFullName))) {
                             entryPtr = &e;
                             break;
+                        }
+                    }
+                    if (!entryPtr) {
+                        for (const auto& e : catCopy) {
+                            if (e.manifest.id == step.packageId) {
+                                entryPtr = &e;
+                                break;
+                            }
                         }
                     }
                     if (!entryPtr) {

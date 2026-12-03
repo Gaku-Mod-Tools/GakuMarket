@@ -2,10 +2,12 @@ import * as React from 'react'
 import { RiAddLine, RiDeleteBinLine, RiLockFill, RiSave3Fill } from '@remixicon/react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Input } from '@/components/ui/input'
-import { t } from '@/i18n'
-import type { MarketSnapshot, ProxyMode } from '@/protocol'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { t, tf } from '@/i18n'
+import type { CustomFeedSubscription, MarketSnapshot, ProxyMode } from '@/protocol'
 import { marketStore } from '@/store'
 
 export function SettingsView({ snapshot }: { snapshot: MarketSnapshot }) {
@@ -20,6 +22,7 @@ export function SettingsView({ snapshot }: { snapshot: MarketSnapshot }) {
   const [newFeedId, setNewFeedId] = React.useState('')
   const [newFeedName, setNewFeedName] = React.useState('')
   const [newFeedUrl, setNewFeedUrl] = React.useState('')
+  const [pendingRemoveFeed, setPendingRemoveFeed] = React.useState<CustomFeedSubscription | null>(null)
 
   const handleSaveNetwork = () => {
     const port = Number.parseInt(proxyPort, 10)
@@ -48,28 +51,37 @@ export function SettingsView({ snapshot }: { snapshot: MarketSnapshot }) {
       <Card>
         <CardHeader className="pb-2">
           <CardTitle className="text-gaku-md">{t(lang, 'networkTitle')}</CardTitle>
-          <CardDescription>{t(lang, 'patSecurityNote')}</CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
-          <label className="block space-y-1 text-gaku-xs">
+          <div className="space-y-1 text-gaku-xs">
             <span className="block text-muted-foreground">{t(lang, 'proxyModeLabel')}</span>
-            <select
-              className="h-gaku-control w-full rounded-md border border-input bg-background px-2.5 text-gaku-sm"
+            <Select
               value={proxyMode}
-              onChange={(e) => setProxyMode(e.target.value as ProxyMode)}
-              data-testid="proxy-mode-select"
+              onValueChange={(v) => setProxyMode(v as ProxyMode)}
+              items={{
+                system: t(lang, 'proxySystem'),
+                direct: t(lang, 'proxyDirect'),
+                http: t(lang, 'proxyHttp'),
+                socks5: t(lang, 'proxySocks5'),
+              }}
             >
-              <option value="system">System Proxy</option>
-              <option value="direct">Direct (No Proxy)</option>
-              <option value="http">HTTP Proxy</option>
-              <option value="socks5">SOCKS5 Proxy</option>
-            </select>
-          </label>
+              <SelectTrigger className="w-full" data-testid="proxy-mode-select">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="system">{t(lang, 'proxySystem')}</SelectItem>
+                <SelectItem value="direct">{t(lang, 'proxyDirect')}</SelectItem>
+                <SelectItem value="http">{t(lang, 'proxyHttp')}</SelectItem>
+                <SelectItem value="socks5">{t(lang, 'proxySocks5')}</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
 
           {(proxyMode === 'http' || proxyMode === 'socks5') && (
             <div className="grid gap-3 sm:grid-cols-3">
               <Input
                 className="sm:col-span-2"
+                aria-label={t(lang, 'proxyHostLabel')}
                 placeholder="127.0.0.1"
                 value={proxyHost}
                 onChange={(e) => setProxyHost(e.target.value)}
@@ -77,6 +89,7 @@ export function SettingsView({ snapshot }: { snapshot: MarketSnapshot }) {
               />
               <Input
                 type="number"
+                aria-label={t(lang, 'proxyPortLabel')}
                 placeholder="7890"
                 value={proxyPort}
                 onChange={(e) => setProxyPort(e.target.value)}
@@ -96,6 +109,7 @@ export function SettingsView({ snapshot }: { snapshot: MarketSnapshot }) {
               <span>{t(lang, 'chinaMirrorLabel')}</span>
             </label>
             <Input
+              aria-label={t(lang, 'mirrorPrefixAria')}
               placeholder="https://gh-proxy.com/"
               value={mirrorPrefix}
               onChange={(e) => setMirrorPrefix(e.target.value)}
@@ -143,19 +157,22 @@ export function SettingsView({ snapshot }: { snapshot: MarketSnapshot }) {
         <CardContent className="space-y-3">
           <div className="grid gap-2 sm:grid-cols-4">
             <Input
-              placeholder="feed-id"
+              aria-label={t(lang, 'feedIdPlaceholder')}
+              placeholder={t(lang, 'feedIdPlaceholder')}
               value={newFeedId}
               onChange={(e) => setNewFeedId(e.target.value)}
               data-testid="new-feed-id"
             />
             <Input
-              placeholder="Display Name"
+              aria-label={t(lang, 'feedNamePlaceholder')}
+              placeholder={t(lang, 'feedNamePlaceholder')}
               value={newFeedName}
               onChange={(e) => setNewFeedName(e.target.value)}
               data-testid="new-feed-name"
             />
             <Input
               className="sm:col-span-2"
+              aria-label={t(lang, 'feedUrlPlaceholder')}
               placeholder="https://example.com/feed.json"
               value={newFeedUrl}
               onChange={(e) => setNewFeedUrl(e.target.value)}
@@ -167,36 +184,63 @@ export function SettingsView({ snapshot }: { snapshot: MarketSnapshot }) {
             {t(lang, 'addFeedBtn')}
           </Button>
 
-          <div className="space-y-2">
-            {snapshot.customFeeds.map((f) => (
-              <div key={f.id} className="flex flex-wrap items-center justify-between gap-2 rounded border px-3 py-2 text-gaku-xs">
-                <div className="min-w-0 flex-1">
-                  <div className="font-semibold">
-                    {f.name} <span className="font-mono text-muted-foreground">({f.id})</span>
-                  </div>
-                  <div className="truncate font-mono text-muted-foreground">{f.url}</div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={f.enabled}
-                    onChange={(e) => void marketStore.toggleFeed(f.id, e.target.checked)}
-                  />
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => void marketStore.removeFeed(f.id)}
-                    data-testid={`remove-feed-${f.id}`}
-                  >
-                    <RiDeleteBinLine className="size-3.5" />
-                  </Button>
-                </div>
+          <div className="divide-y rounded-md border">
+            {snapshot.customFeeds.length === 0 ? (
+              <div className="px-3 py-3 text-center text-gaku-xs text-muted-foreground">
+                {t(lang, 'noCustomFeeds')}
               </div>
-            ))}
+            ) : (
+              snapshot.customFeeds.map((f) => (
+                <div key={f.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-gaku-xs">
+                  <div className="min-w-0 flex-1">
+                    <div className="font-semibold">
+                      {f.name} <span className="font-mono text-muted-foreground">({f.id})</span>
+                    </div>
+                    <div className="truncate font-mono text-muted-foreground">{f.url}</div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      aria-label={tf(lang, 'toggleFeedAria', { name: f.name })}
+                      checked={f.enabled}
+                      onChange={(e) => void marketStore.toggleFeed(f.id, e.target.checked)}
+                    />
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      aria-label={tf(lang, 'removeFeedAria', { name: f.name })}
+                      onClick={() => setPendingRemoveFeed(f)}
+                      data-testid={`remove-feed-${f.id}`}
+                    >
+                      <RiDeleteBinLine className="size-3.5" />
+                    </Button>
+                  </div>
+                </div>
+              ))
+            )}
           </div>
         </CardContent>
       </Card>
+
+      <ConfirmDialog
+        open={pendingRemoveFeed !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingRemoveFeed(null)
+        }}
+        title={pendingRemoveFeed ? tf(lang, 'confirmRemoveFeedTitle', { name: pendingRemoveFeed.name }) : ''}
+        description={pendingRemoveFeed ? tf(lang, 'confirmRemoveFeedDesc', { url: pendingRemoveFeed.url }) : ''}
+        confirmLabel={t(lang, 'removeBtn')}
+        cancelLabel={t(lang, 'cancelStagedBtn')}
+        onConfirm={() => {
+          if (pendingRemoveFeed) {
+            void marketStore.removeFeed(pendingRemoveFeed.id)
+          }
+        }}
+        dialogTestId="confirm-remove-feed-dialog"
+        confirmTestId="confirm-remove-feed-btn"
+        cancelTestId="cancel-remove-feed-btn"
+      />
     </div>
   )
 }

@@ -48,6 +48,87 @@ std::string ExtractRepoFullNameFromUrl(std::string_view url) {
     return std::string(rest.substr(0, s1)) + "/" + std::string(repo);
 }
 
+std::string NormalizeRepoKey(std::string_view repoFullName, std::string_view repositoryUrl) {
+    std::string raw(repoFullName);
+    if (raw.empty() && !repositoryUrl.empty()) {
+        raw = ExtractRepoFullNameFromUrl(repositoryUrl);
+    }
+    return Utils::ToLowerAscii(Utils::TrimAsciiView(raw));
+}
+
+std::string MaxIso8601Utc(const std::string& a, const std::string& b) {
+    if (a.empty()) return b;
+    if (b.empty()) return a;
+    uint64_t ea = 0, eb = 0;
+    const bool va = ParseIso8601UtcEpoch(a, ea);
+    const bool vb = ParseIso8601UtcEpoch(b, eb);
+    if (va && vb) return (ea >= eb) ? a : b;
+    if (va) return a;
+    if (vb) return b;
+    return (a >= b) ? a : b;
+}
+
+int CompareIso8601UtcDesc(const std::string& a, const std::string& b) {
+    if (a == b) return 0;
+    uint64_t ea = 0, eb = 0;
+    const bool va = ParseIso8601UtcEpoch(a, ea);
+    const bool vb = ParseIso8601UtcEpoch(b, eb);
+    if (va && vb) {
+        if (ea > eb) return -1;
+        if (ea < eb) return 1;
+        return 0;
+    }
+    if (va != vb) return va ? -1 : 1;
+    if (a.empty() != b.empty()) return a.empty() ? 1 : -1;
+    return (a > b) ? -1 : 1;
+}
+
+std::optional<UpstreamInfo> ParseUpstreamObj(const json& u) {
+    if (!u.is_object()) return std::nullopt;
+    UpstreamInfo info;
+    info.repositoryUrl = u.value("repository", u.value("repositoryUrl", ""));
+    info.relationship = u.value("relationship", "");
+    info.baseVersion = u.value("baseVersion", "");
+    if (u.contains("authors") && u["authors"].is_array()) {
+        for (const auto& a : u["authors"]) {
+            if (a.is_string() && !a.get_ref<const std::string&>().empty()) {
+                info.authors.push_back(a.get<std::string>());
+            }
+        }
+    }
+    if (!info.Present()) return std::nullopt;
+    return info;
+}
+
+std::string ResolveIconRawUrl(
+    const std::string& iconPathOrUrl,
+    const std::string& repoFullName,
+    const std::string& defaultBranch) {
+    if (iconPathOrUrl.empty()) return {};
+    if (Utils::StartsWithAsciiIgnoreCase(iconPathOrUrl, "https://")) {
+        return iconPathOrUrl;
+    }
+    if (repoFullName.empty()) return {};
+    std::string pathErr;
+    if (!Utils::ValidateSafeRelativePath(iconPathOrUrl, pathErr)) return {};
+    std::string cleanPath = iconPathOrUrl;
+    for (char& ch : cleanPath) {
+        if (ch == '\\') ch = '/';
+    }
+    const std::string branch = defaultBranch.empty() ? "main" : defaultBranch;
+    return "https://raw.githubusercontent.com/" + repoFullName + "/" + branch + "/" + cleanPath;
+}
+
+OwnerProfile ParseOwnerObj(const json& o) {
+    OwnerProfile p;
+    if (!o.is_object()) return p;
+    p.login = o.value("login", "");
+    p.displayName = o.value("displayName", o.value("name", ""));
+    p.avatarUrl = o.value("avatarUrl", o.value("avatar_url", ""));
+    p.profileUrl = o.value("profileUrl", o.value("html_url", ""));
+    return p;
+}
+
 ReleaseAssetInfo ParseReleaseObj(const json& r) {
     ReleaseAssetInfo info;
     info.version = r.value("version", r.value("tag_name", ""));
@@ -171,6 +252,10 @@ bool ValidateManifestObj(const json& obj, PluginManifest& m, std::string& outErr
             if (v.is_string()) m.localizedSummaries[k] = v.get<std::string>();
         }
     }
+    m.version = obj.value("version", "");
+    if (!m.version.empty() && (m.version.front() == 'v' || m.version.front() == 'V')) {
+        m.version.erase(m.version.begin());
+    }
     if (obj.contains("authors") && obj["authors"].is_array()) {
         for (const auto& a : obj["authors"]) {
             if (a.is_string()) m.authors.push_back(a.get<std::string>());
@@ -195,6 +280,7 @@ bool ValidateManifestObj(const json& obj, PluginManifest& m, std::string& outErr
         }
     }
     m.icon = obj.value("icon", "");
+    m.iconDark = obj.value("iconDark", "");
     if (obj.contains("links") && obj["links"].is_object()) {
         const auto& l = obj["links"];
         m.repositoryUrl = l.value("repository", "");
@@ -204,6 +290,15 @@ bool ValidateManifestObj(const json& obj, PluginManifest& m, std::string& outErr
         m.repositoryUrl = obj.value("repository", "");
         m.issuesUrl = obj.value("issues", "");
         m.homepageUrl = obj.value("homepage", "");
+    }
+    m.defaultBranch = obj.value("defaultBranch", "");
+    m.updatedAtUtc = obj.value("updatedAt", obj.value("updatedAtUtc", ""));
+    const std::string distCh = obj.value("distributionChannel", "");
+    if (distCh == "community" || distCh == "author") {
+        m.explicitDistributionChannel = distCh;
+    }
+    if (obj.contains("upstream")) {
+        m.upstream = ParseUpstreamObj(obj["upstream"]);
     }
     if (obj.contains("compatibility") && obj["compatibility"].is_object()) {
         const auto& c = obj["compatibility"];
@@ -334,12 +429,25 @@ std::string SerializeManifestJsonText(const PluginManifest& m) {
     if (!m.localizedNames.empty()) doc["localizedNames"] = m.localizedNames;
     doc["summary"] = m.summary;
     if (!m.localizedSummaries.empty()) doc["localizedSummaries"] = m.localizedSummaries;
+    if (!m.version.empty()) doc["version"] = m.version;
     doc["authors"] = m.authors;
     doc["maintainers"] = m.maintainers;
     doc["license"] = m.license;
     if (!m.categories.empty()) doc["categories"] = m.categories;
     if (!m.tags.empty()) doc["tags"] = m.tags;
     if (!m.icon.empty()) doc["icon"] = m.icon;
+    if (!m.iconDark.empty()) doc["iconDark"] = m.iconDark;
+    if (!m.defaultBranch.empty()) doc["defaultBranch"] = m.defaultBranch;
+    if (!m.updatedAtUtc.empty()) doc["updatedAt"] = m.updatedAtUtc;
+    if (!m.explicitDistributionChannel.empty()) doc["distributionChannel"] = m.explicitDistributionChannel;
+    if (m.upstream.has_value() && m.upstream->Present()) {
+        json up;
+        if (!m.upstream->repositoryUrl.empty()) up["repository"] = m.upstream->repositoryUrl;
+        if (!m.upstream->relationship.empty()) up["relationship"] = m.upstream->relationship;
+        if (!m.upstream->authors.empty()) up["authors"] = m.upstream->authors;
+        if (!m.upstream->baseVersion.empty()) up["baseVersion"] = m.upstream->baseVersion;
+        doc["upstream"] = std::move(up);
+    }
 
     json links = json::object();
     if (!m.repositoryUrl.empty()) links["repository"] = m.repositoryUrl;
@@ -414,18 +522,17 @@ void SyncCatalogManifests(const std::filesystem::path& dataRoot, const std::vect
     }
 }
 
-bool ParseFeedJsonText(
+namespace {
+bool ParseFeedItemsInternal(
     const std::string& jsonText,
     TrustTier authoritativeTier,
     const std::string& feedId,
     const std::string& feedName,
     const std::string& sourceUrl,
-    std::vector<ProvenanceSource>& outSources,
-    std::map<std::string, PluginManifest>& outManifests,
+    std::vector<std::pair<PluginManifest, ProvenanceSource>>& outItems,
     std::string& outGeneratedAtUtc,
     std::string& outError) {
-    outSources.clear();
-    outManifests.clear();
+    outItems.clear();
     outGeneratedAtUtc.clear();
     outError.clear();
 
@@ -440,7 +547,7 @@ bool ParseFeedJsonText(
         outError = "Feed root must be a JSON object";
         return false;
     }
-    outGeneratedAtUtc = doc.value("generatedAtUtc", doc.value("updatedAtUtc", ""));
+    outGeneratedAtUtc = doc.value("generatedAt", doc.value("generatedAtUtc", doc.value("updatedAt", doc.value("updatedAtUtc", ""))));
 
     const json* arr = nullptr;
     if (doc.contains("packages") && doc["packages"].is_array()) arr = &doc["packages"];
@@ -468,7 +575,37 @@ bool ParseFeedJsonText(
         src.feedId = feedId;
         src.feedName = feedName;
         src.sourceUrl = sourceUrl;
-        src.repoFullName = item.value("repoFullName", ExtractRepoFullNameFromUrl(m.repositoryUrl));
+
+        const std::string itemRepoUrl = item.value("repositoryUrl", item.value("repository", m.repositoryUrl));
+        if (m.repositoryUrl.empty() && !itemRepoUrl.empty()) {
+            m.repositoryUrl = itemRepoUrl;
+        }
+        src.repoFullName = item.value("repoFullName", item.value("fullName", ExtractRepoFullNameFromUrl(m.repositoryUrl)));
+        src.defaultBranch = item.value("defaultBranch", m.defaultBranch);
+
+        const std::string itemDistCh = item.value("distributionChannel", m.explicitDistributionChannel);
+        if (itemDistCh == "community" || itemDistCh == "author") {
+            src.explicitDistributionChannel = itemDistCh;
+        }
+        const std::string itemRevSt = item.value("reviewStatus", "");
+        if (itemRevSt == "reviewed" || itemRevSt == "unreviewed") {
+            src.explicitReviewStatus = itemRevSt;
+        }
+        src.pushedAtUtc = item.value("pushedAt", item.value("pushedAtUtc", ""));
+        src.addedAtUtc = item.value("addedAt", item.value("addedAtUtc", item.value("verifiedAt", "")));
+        src.updatedAtUtc = item.value("updatedAt", item.value("updatedAtUtc", m.updatedAtUtc));
+        src.stars = item.value("stars", uint32_t{0});
+        if (item.contains("owner") && item["owner"].is_object()) {
+            src.owner = ParseOwnerObj(item["owner"]);
+        }
+        if (item.contains("upstream")) {
+            src.upstream = ParseUpstreamObj(item["upstream"]);
+            if (!m.upstream.has_value() && src.upstream.has_value()) {
+                m.upstream = src.upstream;
+            }
+        } else if (m.upstream.has_value()) {
+            src.upstream = m.upstream;
+        }
 
         if (item.contains("releases") && item["releases"].is_array()) {
             for (const auto& rel : item["releases"]) {
@@ -478,10 +615,23 @@ bool ParseFeedJsonText(
                     src.releases.push_back(std::move(info));
                 }
             }
-        } else if (item.contains("latestRelease") && item["latestRelease"].is_object()) {
-            ReleaseAssetInfo info = ParseReleaseObj(item["latestRelease"]);
-            if (!info.version.empty() && !info.downloadUrl.empty()) {
-                src.releases.push_back(std::move(info));
+        } else {
+            if (item.contains("latestRelease") && item["latestRelease"].is_object()) {
+                ReleaseAssetInfo info = ParseReleaseObj(item["latestRelease"]);
+                if (!info.version.empty() && !info.downloadUrl.empty()) {
+                    src.releases.push_back(std::move(info));
+                }
+            } else if (item.contains("latest") && item["latest"].is_object()) {
+                ReleaseAssetInfo info = ParseReleaseObj(item["latest"]);
+                if (!info.version.empty() && !info.downloadUrl.empty()) {
+                    src.releases.push_back(std::move(info));
+                }
+            }
+            if (item.contains("latestPrerelease") && item["latestPrerelease"].is_object()) {
+                ReleaseAssetInfo info = ParseReleaseObj(item["latestPrerelease"]);
+                if (!info.version.empty() && !info.downloadUrl.empty()) {
+                    src.releases.push_back(std::move(info));
+                }
             }
         }
 
@@ -494,6 +644,29 @@ bool ParseFeedJsonText(
         });
         src.hasRelease = !src.releases.empty();
 
+        outItems.emplace_back(std::move(m), std::move(src));
+    }
+    return true;
+}
+} // namespace
+
+bool ParseFeedJsonText(
+    const std::string& jsonText,
+    TrustTier authoritativeTier,
+    const std::string& feedId,
+    const std::string& feedName,
+    const std::string& sourceUrl,
+    std::vector<ProvenanceSource>& outSources,
+    std::map<std::string, PluginManifest>& outManifests,
+    std::string& outGeneratedAtUtc,
+    std::string& outError) {
+    outSources.clear();
+    outManifests.clear();
+    std::vector<std::pair<PluginManifest, ProvenanceSource>> items;
+    if (!ParseFeedItemsInternal(jsonText, authoritativeTier, feedId, feedName, sourceUrl, items, outGeneratedAtUtc, outError)) {
+        return false;
+    }
+    for (auto& [m, src] : items) {
         outManifests[m.id] = m;
         outSources.push_back(std::move(src));
     }
@@ -542,45 +715,60 @@ std::vector<CatalogEntry> MergeCatalogSources(
         PluginManifest bestManifest;
         ProvenanceSource bestSource;
         int bestRank{999};
+        std::string repoFullName;
         std::vector<ProvenanceSource> allSources;
     };
     std::map<std::string, Bucket> buckets;
 
     for (const auto& [manifest, source] : items) {
         const int rank = static_cast<int>(source.tier);
-        auto it = buckets.find(manifest.id);
+        std::string displayRepo = source.repoFullName;
+        if (displayRepo.empty() && !manifest.repositoryUrl.empty()) {
+            displayRepo = ExtractRepoFullNameFromUrl(manifest.repositoryUrl);
+        }
+        const std::string repoKey = NormalizeRepoKey(displayRepo, manifest.repositoryUrl);
+        const std::string bucketKey = repoKey.empty() ? manifest.id : (manifest.id + "#" + repoKey);
+
+        auto it = buckets.find(bucketKey);
         if (it == buckets.end()) {
             Bucket b;
             b.bestManifest = manifest;
             b.bestSource = source;
+            if (b.bestSource.repoFullName.empty()) b.bestSource.repoFullName = displayRepo;
             b.bestRank = rank;
-            b.allSources.push_back(source);
-            buckets.emplace(manifest.id, std::move(b));
+            b.repoFullName = displayRepo;
+            b.allSources.push_back(b.bestSource);
+            buckets.emplace(bucketKey, std::move(b));
         } else {
-            // Preserve every source while deduplicating by highest trust tier.
+            // Preserve every source for the same (id, repoFullName) while deduplicating by highest trust tier.
+            ProvenanceSource srcCopy = source;
+            if (srcCopy.repoFullName.empty()) srcCopy.repoFullName = displayRepo;
             bool dupFeed = false;
             for (const auto& existing : it->second.allSources) {
-                if (existing.tier == source.tier && existing.feedId == source.feedId &&
-                    existing.sourceUrl == source.sourceUrl) {
+                if (existing.tier == srcCopy.tier && existing.feedId == srcCopy.feedId &&
+                    existing.sourceUrl == srcCopy.sourceUrl) {
                     dupFeed = true;
                     break;
                 }
             }
             if (!dupFeed) {
-                it->second.allSources.push_back(source);
+                it->second.allSources.push_back(srcCopy);
+            }
+            if (it->second.repoFullName.empty() && !displayRepo.empty()) {
+                it->second.repoFullName = displayRepo;
             }
             if (rank < it->second.bestRank ||
-                (rank == it->second.bestRank && !it->second.bestSource.hasRelease && source.hasRelease)) {
+                (rank == it->second.bestRank && !it->second.bestSource.hasRelease && srcCopy.hasRelease)) {
                 it->second.bestRank = rank;
                 it->second.bestManifest = manifest;
-                it->second.bestSource = source;
+                it->second.bestSource = std::move(srcCopy);
             }
         }
     }
 
     std::vector<CatalogEntry> out;
     out.reserve(buckets.size());
-    for (auto& [id, bucket] : buckets) {
+    for (auto& [bucketKey, bucket] : buckets) {
         std::sort(bucket.allSources.begin(), bucket.allSources.end(),
             [](const ProvenanceSource& a, const ProvenanceSource& b) {
                 return static_cast<int>(a.tier) < static_cast<int>(b.tier);
@@ -588,25 +776,128 @@ std::vector<CatalogEntry> MergeCatalogSources(
 
         CatalogEntry entry;
         entry.manifest = std::move(bucket.bestManifest);
+        entry.entryKey = bucketKey;
+        entry.repoFullName = !bucket.repoFullName.empty()
+            ? bucket.repoFullName
+            : ExtractRepoFullNameFromUrl(entry.manifest.repositoryUrl);
         entry.primaryTier = bucket.bestSource.tier;
         entry.primaryFeedId = bucket.bestSource.feedId;
         entry.primarySourceUrl = bucket.bestSource.sourceUrl;
         entry.releases = bucket.bestSource.releases;
+        if (entry.releases.empty()) {
+            for (const auto& s : bucket.allSources) {
+                if (!s.releases.empty()) {
+                    entry.releases = s.releases;
+                    break;
+                }
+            }
+        }
         entry.hasRelease = !entry.releases.empty();
-        entry.unreviewed = (entry.primaryTier == TrustTier::GithubDiscovered);
+
+        // Merge same-repo activity, stars, owner, defaultBranch, upstream, addedAt
+        std::string explicitChannel = bucket.bestSource.explicitDistributionChannel;
+        if (explicitChannel.empty()) explicitChannel = entry.manifest.explicitDistributionChannel;
+
+        std::string explicitReview = bucket.bestSource.explicitReviewStatus;
+        std::string defaultBranch = !bucket.bestSource.defaultBranch.empty()
+            ? bucket.bestSource.defaultBranch
+            : entry.manifest.defaultBranch;
+        std::string addedAt = bucket.bestSource.addedAtUtc;
+        std::string pushedAt = bucket.bestSource.pushedAtUtc;
+        std::string manifestUpdated = !bucket.bestSource.updatedAtUtc.empty()
+            ? bucket.bestSource.updatedAtUtc
+            : entry.manifest.updatedAtUtc;
+        uint32_t stars = bucket.bestSource.stars;
+        OwnerProfile owner = bucket.bestSource.owner;
+
+        for (const auto& s : bucket.allSources) {
+            if (explicitChannel.empty() && !s.explicitDistributionChannel.empty()) {
+                explicitChannel = s.explicitDistributionChannel;
+            }
+            if (defaultBranch.empty() && !s.defaultBranch.empty()) {
+                defaultBranch = s.defaultBranch;
+            }
+            if (addedAt.empty() && !s.addedAtUtc.empty()) {
+                addedAt = s.addedAtUtc;
+            }
+            if (manifestUpdated.empty() && !s.updatedAtUtc.empty()) {
+                manifestUpdated = s.updatedAtUtc;
+            }
+            pushedAt = MaxIso8601Utc(pushedAt, s.pushedAtUtc);
+            if (s.stars > stars) stars = s.stars;
+            if (owner.login.empty() && !s.owner.login.empty()) {
+                owner = s.owner;
+            } else if (!owner.login.empty() && owner.displayName.empty() && !s.owner.displayName.empty()) {
+                owner.displayName = s.owner.displayName;
+            }
+            if ((!entry.manifest.upstream.has_value() || !entry.manifest.upstream->Present()) &&
+                s.upstream.has_value() && s.upstream->Present()) {
+                entry.manifest.upstream = s.upstream;
+            }
+        }
+
+        if (defaultBranch.empty()) defaultBranch = "main";
+        entry.defaultBranch = defaultBranch;
+        entry.stars = stars;
+        entry.addedAtUtc = addedAt;
+        entry.pushedAtUtc = pushedAt;
+        entry.manifestUpdatedAtUtc = manifestUpdated;
+
+        if (owner.login.empty() && !entry.repoFullName.empty()) {
+            const size_t slash = entry.repoFullName.find('/');
+            if (slash != std::string::npos && slash > 0) {
+                owner.login = entry.repoFullName.substr(0, slash);
+                owner.profileUrl = "https://github.com/" + owner.login;
+            }
+        }
+        entry.owner = std::move(owner);
+
+        // Distribution channel: explicit declaration takes priority over repo/tier inference.
+        if (explicitChannel == "community") {
+            entry.distributionChannel = DistributionChannel::Community;
+        } else if (explicitChannel == "author") {
+            entry.distributionChannel = DistributionChannel::Author;
+        } else if (entry.primaryTier == TrustTier::Official ||
+                   Utils::StartsWithAsciiIgnoreCase(entry.repoFullName, "Gaku-Mod-Tools/")) {
+            entry.distributionChannel = DistributionChannel::Community;
+        } else {
+            entry.distributionChannel = DistributionChannel::Author;
+        }
+
+        // Review status: only Official/Curated may be Reviewed; CustomFeed/GithubDiscovered/LocalManual stay Unreviewed.
+        if (entry.primaryTier == TrustTier::Official || entry.primaryTier == TrustTier::Curated) {
+            entry.reviewStatus = (explicitReview == "unreviewed")
+                ? ReviewStatus::Unreviewed
+                : ReviewStatus::Reviewed;
+        } else {
+            entry.reviewStatus = ReviewStatus::Unreviewed;
+        }
+        entry.unreviewed = (entry.reviewStatus == ReviewStatus::Unreviewed);
+
+        // V1 effectiveUpdatedAtUtc: max(pushedAt, latestRelease.publishedAt), fallback to manifest/catalog updatedAt
+        for (const auto& rel : entry.releases) {
+            entry.latestReleaseAtUtc = MaxIso8601Utc(entry.latestReleaseAtUtc, rel.publishedAtUtc);
+        }
+        const std::string githubActivity = MaxIso8601Utc(entry.latestReleaseAtUtc, entry.pushedAtUtc);
+        entry.effectiveUpdatedAtUtc = !githubActivity.empty() ? githubActivity : entry.manifestUpdatedAtUtc;
+        entry.updatedAtUtc = entry.effectiveUpdatedAtUtc;
+        entry.iconUrl = ResolveIconRawUrl(entry.manifest.icon, entry.repoFullName, entry.defaultBranch);
+        entry.iconDarkUrl = ResolveIconRawUrl(entry.manifest.iconDark, entry.repoFullName, entry.defaultBranch);
+
         entry.allSources = std::move(bucket.allSources);
 
-        if (auto wit = withdrawnMap.find(id); wit != withdrawnMap.end()) {
+        if (auto wit = withdrawnMap.find(entry.manifest.id); wit != withdrawnMap.end()) {
             entry.withdrawn = wit->second;
         }
         out.push_back(std::move(entry));
     }
 
     std::sort(out.begin(), out.end(), [](const CatalogEntry& a, const CatalogEntry& b) {
-        if (static_cast<int>(a.primaryTier) != static_cast<int>(b.primaryTier)) {
-            return static_cast<int>(a.primaryTier) < static_cast<int>(b.primaryTier);
-        }
-        return a.manifest.name < b.manifest.name;
+        const int updCmp = CompareIso8601UtcDesc(a.effectiveUpdatedAtUtc, b.effectiveUpdatedAtUtc);
+        if (updCmp != 0) return updCmp < 0;
+        const int addCmp = CompareIso8601UtcDesc(a.addedAtUtc, b.addedAtUtc);
+        if (addCmp != 0) return addCmp < 0;
+        return Utils::ToLowerAscii(a.manifest.name) < Utils::ToLowerAscii(b.manifest.name);
     });
     return out;
 }
@@ -615,7 +906,8 @@ OriginPinStatus CheckOriginPinning(
     const std::optional<InstallReceipt>& receipt,
     TrustTier candidateTier,
     const std::string& candidateFeedId,
-    const std::string& candidateOriginUrl) {
+    const std::string& candidateOriginUrl,
+    const std::string& candidateRepoFullName) {
     OriginPinStatus st;
     st.candidateTier = candidateTier;
     st.candidateFeedId = candidateFeedId;
@@ -633,13 +925,17 @@ OriginPinStatus CheckOriginPinning(
     st.pinnedFeedId = receipt->originFeedId;
     st.pinnedOriginUrl = receipt->originUrl;
 
+    const std::string recRepo = NormalizeRepoKey(receipt->repoFullName, receipt->repositoryUrl);
+    const std::string candRepo = NormalizeRepoKey(candidateRepoFullName, candidateOriginUrl);
+    const bool repoMatches = recRepo.empty() || candRepo.empty() || (recRepo == candRepo);
+
     const bool sameTier = (receipt->originTier == candidateTier);
     const bool sameFeed = (receipt->originFeedId == candidateFeedId) ||
                           (receipt->originTier == TrustTier::Official && candidateTier == TrustTier::Official);
     const bool sameUrl = (receipt->originTier != TrustTier::CustomFeed) ||
                          (receipt->originUrl == candidateOriginUrl);
 
-    if (sameTier && sameFeed && sameUrl) {
+    if (repoMatches && sameTier && sameFeed && sameUrl) {
         st.originMatches = true;
         st.requiresUserConfirmation = false;
     } else {
@@ -647,8 +943,11 @@ OriginPinStatus CheckOriginPinning(
         st.requiresUserConfirmation = true;
         st.message = std::string("Origin Pinning: installed from ") +
             TrustTierToString(receipt->originTier) + " (" + receipt->originFeedId +
+            (!recRepo.empty() ? (", " + recRepo) : "") +
             "), candidate update is from " + TrustTierToString(candidateTier) +
-            " (" + candidateFeedId + "). Explicit user confirmation required.";
+            " (" + candidateFeedId +
+            (!candRepo.empty() ? (", " + candRepo) : "") +
+            "). Explicit user confirmation required.";
     }
     return st;
 }
@@ -680,17 +979,29 @@ InstallPlan ResolveInstallPlan(
     const std::string& requestedVersion,
     std::optional<ReleaseChannel> channelOverride,
     bool confirmOriginSwitch,
-    const std::string& overrideFeedId) {
+    const std::string& overrideFeedId,
+    const std::string& targetRepoFullName,
+    bool confirmReplace) {
     InstallPlan plan;
 
-    auto findEntry = [&](const std::string& id) -> const CatalogEntry* {
+    const std::string targetRepoNorm = Utils::ToLowerAscii(Utils::TrimAsciiView(targetRepoFullName));
+
+    auto findEntry = [&](const std::string& id, const std::string& repoHintLower = "") -> const CatalogEntry* {
+        if (!repoHintLower.empty()) {
+            for (const auto& e : catalog) {
+                if (e.manifest.id == id &&
+                    NormalizeRepoKey(e.repoFullName, e.manifest.repositoryUrl) == repoHintLower) {
+                    return &e;
+                }
+            }
+        }
         for (const auto& e : catalog) {
             if (e.manifest.id == id) return &e;
         }
         return nullptr;
     };
 
-    const CatalogEntry* rootEntry = findEntry(targetPackageId);
+    const CatalogEntry* rootEntry = findEntry(targetPackageId, targetRepoNorm);
     if (!rootEntry) {
         plan.blockReason = "Package not found in catalog: " + targetPackageId;
         return plan;
@@ -718,7 +1029,41 @@ InstallPlan ResolveInstallPlan(
     std::optional<InstallReceipt> existingReceipt;
     if (receiptIt != receipts.end()) existingReceipt = receiptIt->second;
 
-    if (!chosenSource && existingReceipt.has_value() && !confirmOriginSwitch) {
+    const std::string candRepoLower = NormalizeRepoKey(rootEntry->repoFullName, rootEntry->manifest.repositoryUrl);
+    const std::string recRepoLower = existingReceipt.has_value()
+        ? NormalizeRepoKey(existingReceipt->repoFullName, existingReceipt->repositoryUrl)
+        : std::string{};
+    const bool crossRepoConflict = existingReceipt.has_value() &&
+        !recRepoLower.empty() && !candRepoLower.empty() && (recRepoLower != candRepoLower);
+
+    if (crossRepoConflict && !confirmReplace) {
+        plan.requiresReplacement = true;
+        plan.conflictingPackageId = existingReceipt->packageId;
+        plan.conflictingRepo = existingReceipt->repoFullName.empty() ? recRepoLower : existingReceipt->repoFullName;
+        plan.conflictingVersion = existingReceipt->version;
+        plan.blockReason = "Conflicting repository installed for " + targetPackageId + " (" +
+            plan.conflictingRepo + " v" + plan.conflictingVersion +
+            "). Installing from " + rootEntry->repoFullName + " requires replacing the existing plugin.";
+        return plan;
+    }
+
+    // Also detect manually installed local DLL with same pluginId when no receipt exists
+    if (!existingReceipt.has_value() && !confirmReplace) {
+        for (const auto& lp : localPlugins) {
+            if (!lp.pluginId.empty() && lp.pluginId == targetPackageId && targetPackageId != "gakuloader.core") {
+                plan.requiresReplacement = true;
+                plan.conflictingPackageId = lp.pluginId;
+                plan.conflictingRepo = "local-manual";
+                plan.conflictingVersion = lp.version;
+                plan.blockReason = "Conflicting local plugin already installed for " + targetPackageId +
+                    " (" + lp.dllFilename + (lp.version.empty() ? "" : (" v" + lp.version)) +
+                    "). Replace existing plugin to continue.";
+                return plan;
+            }
+        }
+    }
+
+    if (!chosenSource && existingReceipt.has_value() && !confirmOriginSwitch && !crossRepoConflict) {
         for (const auto& s : rootEntry->allSources) {
             if (s.tier == existingReceipt->originTier && s.feedId == existingReceipt->originFeedId) {
                 chosenSource = &s;
@@ -733,11 +1078,27 @@ InstallPlan ResolveInstallPlan(
     const TrustTier candTier = chosenSource ? chosenSource->tier : rootEntry->primaryTier;
     const std::string candFeed = chosenSource ? chosenSource->feedId : rootEntry->primaryFeedId;
     const std::string candUrl = chosenSource ? chosenSource->sourceUrl : rootEntry->primarySourceUrl;
+    const std::string candRepo = (chosenSource && !chosenSource->repoFullName.empty())
+        ? chosenSource->repoFullName
+        : rootEntry->repoFullName;
 
-    plan.originPin = CheckOriginPinning(existingReceipt, candTier, candFeed, candUrl);
-    if (plan.originPin.requiresUserConfirmation && !confirmOriginSwitch) {
-        plan.blockReason = plan.originPin.message;
-        return plan;
+    if (!crossRepoConflict) {
+        plan.originPin = CheckOriginPinning(existingReceipt, candTier, candFeed, candUrl, candRepo);
+        if (plan.originPin.requiresUserConfirmation && !confirmOriginSwitch) {
+            plan.blockReason = plan.originPin.message;
+            return plan;
+        }
+    } else {
+        // Explicit replacement from another fork/repository
+        plan.originPin.pinned = true;
+        plan.originPin.originMatches = false;
+        plan.originPin.pinnedTier = existingReceipt->originTier;
+        plan.originPin.pinnedFeedId = existingReceipt->originFeedId;
+        plan.originPin.pinnedOriginUrl = existingReceipt->originUrl;
+        plan.originPin.candidateTier = candTier;
+        plan.originPin.candidateFeedId = candFeed;
+        plan.originPin.candidateOriginUrl = candUrl;
+        plan.originPin.requiresUserConfirmation = false;
     }
 
     // Resolve installed version map
@@ -766,7 +1127,7 @@ InstallPlan ResolveInstallPlan(
             return false;
         }
 
-        const CatalogEntry* entry = findEntry(pkgId);
+        const CatalogEntry* entry = isRoot ? rootEntry : findEntry(pkgId);
         if (!entry) {
             plan.blockReason = "Missing required dependency in catalog: " + pkgId;
             return false;
@@ -860,6 +1221,7 @@ InstallPlan ResolveInstallPlan(
         step.targetVersion = selectedRel->version;
         step.tier = isRoot ? candTier : entry->primaryTier;
         step.feedId = isRoot ? candFeed : entry->primaryFeedId;
+        step.repoFullName = isRoot ? candRepo : entry->repoFullName;
         step.isDependency = !isRoot;
         step.isUpdate = installedVersions.find(pkgId) != installedVersions.end();
         step.requiresSignature = (entry->manifest.kind == "loader") ||
@@ -1036,6 +1398,11 @@ bool ParseReceiptJsonText(const std::string& jsonText, InstallReceipt& outReceip
         outReceipt.originTier = TrustTierFromString(doc.value("originTier", "local-manual"));
         outReceipt.originFeedId = doc.value("originFeedId", "");
         outReceipt.originUrl = doc.value("originUrl", "");
+        outReceipt.repoFullName = doc.value("repoFullName", "");
+        outReceipt.repositoryUrl = doc.value("repositoryUrl", "");
+        if (outReceipt.repoFullName.empty() && !outReceipt.repositoryUrl.empty()) {
+            outReceipt.repoFullName = ExtractRepoFullNameFromUrl(outReceipt.repositoryUrl);
+        }
         outReceipt.channel = ChannelFromString(doc.value("channel", "stable"));
         outReceipt.pinnedVersion = doc.value("pinnedVersion", "");
         outReceipt.installedAtUtc = doc.value("installedAtUtc", "");
@@ -1068,6 +1435,8 @@ std::string SerializeReceiptJsonText(const InstallReceipt& receipt) {
     doc["originTier"] = TrustTierToString(receipt.originTier);
     doc["originFeedId"] = receipt.originFeedId;
     doc["originUrl"] = receipt.originUrl;
+    if (!receipt.repoFullName.empty()) doc["repoFullName"] = receipt.repoFullName;
+    if (!receipt.repositoryUrl.empty()) doc["repositoryUrl"] = receipt.repositoryUrl;
     doc["channel"] = ChannelToString(receipt.channel);
     doc["pinnedVersion"] = receipt.pinnedVersion;
     doc["installedAtUtc"] = receipt.installedAtUtc;
@@ -1195,7 +1564,7 @@ std::vector<std::pair<PluginManifest, ProvenanceSource>> BuildOfficialSeedItems(
         ProvenanceSource src;
         src.tier = TrustTier::Official;
         src.feedId = "official";
-        src.feedName = "GakuLoader Official";
+        src.feedName = "GakuModTools Community";
         src.sourceUrl = kOfficialFeedUrl;
         src.repoFullName = "Gaku-Mod-Tools/GakuLoader";
         out.emplace_back(std::move(loader), std::move(src));
@@ -1232,7 +1601,7 @@ std::vector<std::pair<PluginManifest, ProvenanceSource>> BuildOfficialSeedItems(
         ProvenanceSource src;
         src.tier = TrustTier::Official;
         src.feedId = "official";
-        src.feedName = "GakuLoader Official";
+        src.feedName = "GakuModTools Community";
         src.sourceUrl = kOfficialFeedUrl;
         src.repoFullName = "Gaku-Mod-Tools/GakuMarket";
         out.emplace_back(std::move(market), std::move(src));
@@ -1267,41 +1636,23 @@ RefreshResult RefreshCatalogFromNetwork(
                 return false;
             }
         }
-        std::vector<ProvenanceSource> srcs;
-        std::map<std::string, PluginManifest> manifests;
+        std::vector<std::pair<PluginManifest, ProvenanceSource>> feedItems;
         std::string genAt, err;
-        if (!ParseFeedJsonText(resp.body, tier, feedId, feedName, url, srcs, manifests, genAt, err)) {
+        if (!ParseFeedItemsInternal(resp.body, tier, feedId, feedName, url, feedItems, genAt, err)) {
             result.warnings.push_back("Invalid feed " + feedName + ": " + err);
             return false;
         }
         if (feedId == "github-snapshot" && !genAt.empty()) {
             result.snapshotGeneratedAtUtc = genAt;
         }
-        try {
-            const json doc = json::parse(resp.body);
-            const json* arr = nullptr;
-            if (doc.contains("packages") && doc["packages"].is_array()) arr = &doc["packages"];
-            else if (doc.contains("repositories") && doc["repositories"].is_array()) arr = &doc["repositories"];
-            else if (doc.contains("plugins") && doc["plugins"].is_array()) arr = &doc["plugins"];
-            if (arr) {
-                size_t srcIdx = 0;
-                for (const auto& item : *arr) {
-                    if (!item.is_object()) continue;
-                    const json& mObj = item.contains("manifest") && item["manifest"].is_object()
-                        ? item["manifest"] : item;
-                    const std::string id = mObj.value("id", "");
-                    auto mit = manifests.find(id);
-                    if (mit != manifests.end() && srcIdx < srcs.size()) {
-                        items.emplace_back(mit->second, srcs[srcIdx++]);
-                    }
-                }
-            }
-        } catch (...) {}
+        for (auto& fi : feedItems) {
+            items.push_back(std::move(fi));
+        }
         return true;
     };
 
-    ingestFeed(kOfficialFeedUrl, TrustTier::Official, "official", "Official Registry", "");
-    ingestFeed(kCuratedFeedUrl, TrustTier::Curated, "curated", "Curated Community Registry", "");
+    ingestFeed(kOfficialFeedUrl, TrustTier::Official, "official", "Community Registry", "");
+    ingestFeed(kCuratedFeedUrl, TrustTier::Curated, "curated", "Curated Registry", "");
 
     // Fetch withdrawn.json
     {
@@ -1368,8 +1719,14 @@ RefreshResult RefreshCatalogFromNetwork(
                         src.tier = TrustTier::GithubDiscovered;
                         src.feedId = "github-live";
                         src.feedName = "GitHub Live Discovery";
-                        src.sourceUrl = "https://github.com/" + fullName;
+                        src.sourceUrl = repo.value("html_url", "https://github.com/" + fullName);
                         src.repoFullName = fullName;
+                        src.defaultBranch = defaultBranch;
+                        src.pushedAtUtc = repo.value("pushed_at", "");
+                        src.stars = repo.value("stargazers_count", uint32_t{0});
+                        if (repo.contains("owner") && repo["owner"].is_object()) {
+                            src.owner = ParseOwnerObj(repo["owner"]);
+                        }
 
                         const std::string relUrl = "https://api.github.com/repos/" + fullName + "/releases?per_page=10";
                         Network::HttpRequestOptions relOpts;
@@ -1434,14 +1791,16 @@ void FetchEntryDocs(
                 continue;
             }
             if (entry.readmeByLang.count(cand.langKey)) continue;
-            const std::string url = "https://raw.githubusercontent.com/" + repoFullName + "/main/" + cand.filename;
+            const std::string branch = entry.defaultBranch.empty() ? "main" : entry.defaultBranch;
+            const std::string url = "https://raw.githubusercontent.com/" + repoFullName + "/" + branch + "/" + cand.filename;
             const auto resp = Network::FetchWithCache(transport, url, config, cacheDir, false);
             if (resp.ok && !resp.body.empty()) {
                 entry.readmeByLang[cand.langKey] = resp.body;
             }
         }
         if (entry.changelog.empty()) {
-            const std::string chUrl = "https://raw.githubusercontent.com/" + repoFullName + "/main/CHANGELOG.md";
+            const std::string branch = entry.defaultBranch.empty() ? "main" : entry.defaultBranch;
+            const std::string chUrl = "https://raw.githubusercontent.com/" + repoFullName + "/" + branch + "/CHANGELOG.md";
             const auto chResp = Network::FetchWithCache(transport, chUrl, config, cacheDir, false);
             if (chResp.ok && !chResp.body.empty()) {
                 entry.changelog = chResp.body;

@@ -1,6 +1,9 @@
 import type { RequestOptions } from '@/bridge/protocol'
 
 export type TrustTier = 'official' | 'curated' | 'custom-feed' | 'github-discovered' | 'local-manual'
+export type DistributionChannel = 'community' | 'author'
+export type ReviewStatus = 'reviewed' | 'unreviewed'
+export type CatalogSortMode = 'recent-updated' | 'newest-added' | 'name'
 export type ReleaseChannel = 'stable' | 'prerelease'
 export type ProxyMode = 'system' | 'direct' | 'http' | 'socks5'
 export type UiLanguage = 'zh-CN' | 'zh-TW' | 'en' | 'ja'
@@ -46,14 +49,36 @@ export interface ManifestConflict {
   reason: string
 }
 
+export interface UpstreamInfo {
+  repositoryUrl: string
+  relationship: string
+  authors?: string[]
+  baseVersion?: string
+}
+
+export interface OwnerProfile {
+  login: string
+  displayName?: string
+  avatarUrl?: string
+  profileUrl?: string
+}
+
 export interface CatalogEntry {
   id: string
+  entryKey?: string
+  repoFullName?: string
+  defaultBranch?: string
   kind: 'plugin' | 'system-plugin' | 'loader'
   systemPlugin: boolean
   name: string
   localizedNames: Record<string, string>
   summary: string
   localizedSummaries: Record<string, string>
+  version?: string
+  icon?: string
+  iconDark?: string
+  iconUrl?: string
+  iconDarkUrl?: string
   authors: string[]
   maintainers: string[]
   license: string
@@ -70,11 +95,21 @@ export interface CatalogEntry {
   primaryTier: TrustTier
   primaryFeedId: string
   primarySourceUrl: string
+  distributionChannel: DistributionChannel
+  reviewStatus: ReviewStatus
   hasRelease: boolean
   unreviewed: boolean
   withdrawn: WithdrawnInfo
   allSources: ProvenanceSource[]
   releases: ReleaseAssetInfo[]
+  owner?: OwnerProfile
+  upstream?: UpstreamInfo
+  stars?: number
+  addedAtUtc?: string
+  pushedAtUtc?: string
+  latestReleaseAtUtc?: string
+  manifestUpdatedAtUtc?: string
+  effectiveUpdatedAtUtc?: string
   readmeByLang?: Record<string, string>
   changelog?: string
 }
@@ -87,6 +122,8 @@ export interface InstallReceipt {
   originTier: TrustTier
   originFeedId: string
   originUrl: string
+  repoFullName?: string
+  repositoryUrl?: string
   channel: ReleaseChannel
   pinnedVersion: string
   installedAtUtc: string
@@ -233,6 +270,7 @@ export interface PlannedInstallStep {
   targetVersion: string
   tier: TrustTier
   feedId: string
+  repoFullName?: string
   isDependency: boolean
   isUpdate: boolean
   requiresSignature: boolean
@@ -242,6 +280,10 @@ export interface PlannedInstallStep {
 export interface InstallPlan {
   allowed: boolean
   blockReason: string
+  requiresReplacement?: boolean
+  conflictingPackageId?: string
+  conflictingRepo?: string
+  conflictingVersion?: string
   originPin: OriginPinStatus
   steps: PlannedInstallStep[]
   optionalRecommendations: string[]
@@ -257,13 +299,29 @@ export type MarketMethods = {
   'shell.setTextInputActive': { params: { active: boolean }; result: Record<string, never> }
   'state.get': { params: Record<string, never>; result: MarketSnapshot }
   'catalog.refresh': { params: { forceLiveScan?: boolean; forceHttpRefresh?: boolean }; result: { jobId: string; started: boolean } }
-  'catalog.getDetail': { params: { packageId: string; lang?: string }; result: CatalogEntry }
+  'catalog.getDetail': { params: { packageId: string; repoFullName?: string; lang?: string }; result: CatalogEntry }
   'package.planInstall': {
-    params: { packageId: string; version?: string; channel?: ReleaseChannel; confirmOriginSwitch?: boolean; feedId?: string }
+    params: {
+      packageId: string
+      repoFullName?: string
+      version?: string
+      channel?: ReleaseChannel
+      confirmOriginSwitch?: boolean
+      confirmReplace?: boolean
+      feedId?: string
+    }
     result: InstallPlan
   }
   'package.install': {
-    params: { packageId: string; version?: string; channel?: ReleaseChannel; confirmOriginSwitch?: boolean; feedId?: string }
+    params: {
+      packageId: string
+      repoFullName?: string
+      version?: string
+      channel?: ReleaseChannel
+      confirmOriginSwitch?: boolean
+      confirmReplace?: boolean
+      feedId?: string
+    }
     result: { jobId: string; started: boolean }
   }
   'package.uninstall': { params: { packageId: string; dllFilename?: string }; result: { txId: string; packageId: string } }

@@ -61,7 +61,8 @@ OriginPinStatus CheckOriginPinning(
     const std::optional<InstallReceipt>& receipt,
     TrustTier candidateTier,
     const std::string& candidateFeedId,
-    const std::string& candidateOriginUrl);
+    const std::string& candidateOriginUrl,
+    const std::string& candidateRepoFullName = "");
 
 // Selects best release for channel and optional pinnedVersion
 std::optional<ReleaseAssetInfo> SelectBestRelease(
@@ -81,7 +82,9 @@ InstallPlan ResolveInstallPlan(
     const std::string& requestedVersion = "",
     std::optional<ReleaseChannel> channelOverride = std::nullopt,
     bool confirmOriginSwitch = false,
-    const std::string& overrideFeedId = "");
+    const std::string& overrideFeedId = "",
+    const std::string& targetRepoFullName = "",
+    bool confirmReplace = false);
 
 // Checks whether a snapshot ISO-8601 UTC timestamp is older than maxAgeHours (or missing/invalid).
 bool IsSnapshotStale(const std::string& generatedAtUtc, uint32_t maxAgeHours, uint64_t nowEpochSec = 0);

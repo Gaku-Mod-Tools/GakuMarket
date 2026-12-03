@@ -4,49 +4,48 @@ import {
   RiDownload2Fill,
   RiEyeOffLine,
   RiGithubFill,
-  RiInformationFill,
   RiLoader4Fill,
   RiRefreshFill,
   RiSearchLine,
-  RiShieldCheckFill,
 } from '@remixicon/react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { pickLocalizedText, t } from '@/i18n'
-import type { CatalogEntry, MarketSnapshot, TrustTier } from '@/protocol'
+import {
+  formatCardVersion,
+  getEntryKey,
+  getMaintainerDisplay,
+  matchesInstalledReceipt,
+  sortCatalogEntries,
+} from '@/lib/catalogUtils'
+import type { CatalogEntry, CatalogSortMode, DistributionChannel, MarketSnapshot } from '@/protocol'
 import { marketStore } from '@/store'
-import { TrustBadge } from './TrustBadge'
+import { isDarkAppearanceTheme, PluginIcon } from './PluginIcon'
+import { ChannelReviewBadges } from './TrustBadge'
 
 export function DiscoverView({ snapshot }: { snapshot: MarketSnapshot }) {
   const lang = snapshot.settings.language
   const [query, setQuery] = React.useState('')
-  const [tierFilter, setTierFilter] = React.useState<'all' | TrustTier>('all')
-  const [tagFilter, setTagFilter] = React.useState<string>('all')
-
-  const allTags = React.useMemo(() => {
-    const s = new Set<string>()
-    for (const c of snapshot.catalog) {
-      for (const tg of c.tags) s.add(tg)
-    }
-    return Array.from(s).sort()
-  }, [snapshot.catalog])
+  const [channelFilter, setChannelFilter] = React.useState<'all' | DistributionChannel>('all')
+  const [sortMode, setSortMode] = React.useState<CatalogSortMode>('recent-updated')
 
   const filtered = React.useMemo(() => {
     const q = query.trim().toLowerCase()
-    return snapshot.catalog.filter((entry) => {
-      if (!snapshot.settings.includeGithubDiscovered && entry.primaryTier === 'github-discovered') {
+    const matched = snapshot.catalog.filter((entry) => {
+      if (!snapshot.settings.includeGithubDiscovered && entry.reviewStatus === 'unreviewed') {
         return false
       }
-      if (tierFilter !== 'all' && entry.primaryTier !== tierFilter) return false
-      if (tagFilter !== 'all' && !entry.tags.includes(tagFilter)) return false
+      if (channelFilter !== 'all' && entry.distributionChannel !== channelFilter) return false
       if (!q) return true
       const name = pickLocalizedText(entry.name, entry.localizedNames, lang).toLowerCase()
       const sum = pickLocalizedText(entry.summary, entry.localizedSummaries, lang).toLowerCase()
       return (
         entry.id.toLowerCase().includes(q) ||
+        (entry.repoFullName ?? '').toLowerCase().includes(q) ||
         name.includes(q) ||
         sum.includes(q) ||
         entry.authors.some((a) => a.toLowerCase().includes(q)) ||
@@ -54,10 +53,19 @@ export function DiscoverView({ snapshot }: { snapshot: MarketSnapshot }) {
         entry.tags.some((tg) => tg.toLowerCase().includes(q))
       )
     })
-  }, [snapshot.catalog, snapshot.settings.includeGithubDiscovered, tierFilter, tagFilter, query, lang])
+    return sortCatalogEntries(matched, sortMode, lang)
+  }, [snapshot.catalog, snapshot.settings.includeGithubDiscovered, channelFilter, sortMode, query, lang])
 
-  const hasGithubEntries = snapshot.settings.includeGithubDiscovered &&
-    filtered.some((e) => e.primaryTier === 'github-discovered')
+  const idCounts = React.useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const entry of filtered) {
+      counts.set(entry.id, (counts.get(entry.id) ?? 0) + 1)
+    }
+    return counts
+  }, [filtered])
+
+  const hasUnreviewedEntries = snapshot.settings.includeGithubDiscovered &&
+    filtered.some((e) => e.reviewStatus === 'unreviewed')
 
   return (
     <div className="space-y-4">
@@ -75,34 +83,43 @@ export function DiscoverView({ snapshot }: { snapshot: MarketSnapshot }) {
           />
         </div>
 
-        <select
-          aria-label="Filter source tier"
-          className="h-gaku-control rounded-md border border-input bg-background px-2.5 text-gaku-sm"
-          value={tierFilter}
-          onChange={(e) => setTierFilter(e.target.value as 'all' | TrustTier)}
-          data-testid="filter-tier"
+        <Select
+          value={channelFilter}
+          onValueChange={(v) => setChannelFilter(v as 'all' | DistributionChannel)}
+          items={{
+            all: t(lang, 'allChannels'),
+            community: t(lang, 'channelCommunity'),
+            author: t(lang, 'channelAuthor'),
+          }}
         >
-          <option value="all">{t(lang, 'allSources')}</option>
-          <option value="official">{t(lang, 'tierOfficial')}</option>
-          <option value="curated">{t(lang, 'tierCurated')}</option>
-          <option value="custom-feed">{t(lang, 'tierCustomFeed')}</option>
-          <option value="github-discovered">{t(lang, 'tierGithubDiscovered')}</option>
-        </select>
+          <SelectTrigger aria-label={t(lang, 'filterChannelAria')} data-testid="filter-channel">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">{t(lang, 'allChannels')}</SelectItem>
+            <SelectItem value="community">{t(lang, 'channelCommunity')}</SelectItem>
+            <SelectItem value="author">{t(lang, 'channelAuthor')}</SelectItem>
+          </SelectContent>
+        </Select>
 
-        <select
-          aria-label="Filter tag"
-          className="h-gaku-control rounded-md border border-input bg-background px-2.5 text-gaku-sm"
-          value={tagFilter}
-          onChange={(e) => setTagFilter(e.target.value)}
-          data-testid="filter-tag"
+        <Select
+          value={sortMode}
+          onValueChange={(v) => setSortMode(v as CatalogSortMode)}
+          items={{
+            'recent-updated': t(lang, 'sortRecentUpdated'),
+            'newest-added': t(lang, 'sortNewestAdded'),
+            name: t(lang, 'sortByName'),
+          }}
         >
-          <option value="all"># All Tags</option>
-          {allTags.map((tg) => (
-            <option key={tg} value={tg}>
-              #{tg}
-            </option>
-          ))}
-        </select>
+          <SelectTrigger aria-label={t(lang, 'sortAria')} data-testid="sort-select">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="recent-updated">{t(lang, 'sortRecentUpdated')}</SelectItem>
+            <SelectItem value="newest-added">{t(lang, 'sortNewestAdded')}</SelectItem>
+            <SelectItem value="name">{t(lang, 'sortByName')}</SelectItem>
+          </SelectContent>
+        </Select>
 
         <Button
           type="button"
@@ -131,7 +148,7 @@ export function DiscoverView({ snapshot }: { snapshot: MarketSnapshot }) {
       <div className="flex flex-wrap items-center justify-between gap-2 text-gaku-xs text-muted-foreground">
         <div className="flex items-center gap-2">
           <span>
-            {t(lang, 'snapshotFresh')}: {snapshot.discovery.snapshotGeneratedAtUtc || '—'}
+            {t(lang, 'snapshotFresh')}: {snapshot.discovery.snapshotGeneratedAtUtc || '-'}
           </span>
           {snapshot.discovery.snapshotStale && (
             <Badge variant="warning" data-testid="snapshot-stale-badge">
@@ -151,7 +168,7 @@ export function DiscoverView({ snapshot }: { snapshot: MarketSnapshot }) {
         </label>
       </div>
 
-      {hasGithubEntries && (
+      {hasUnreviewedEntries && (
         <Alert variant="warning" data-testid="unreviewed-warning-banner">
           <RiAlertFill className="mt-0.5 size-4 shrink-0" />
           <AlertDescription className="text-gaku-xs">{t(lang, 'unreviewedBanner')}</AlertDescription>
@@ -161,54 +178,97 @@ export function DiscoverView({ snapshot }: { snapshot: MarketSnapshot }) {
       {/* Catalog Grid */}
       <div className="grid gap-3 md:grid-cols-2">
         {filtered.map((entry: CatalogEntry) => {
+          const entryKey = getEntryKey(entry)
+          const hasDupId = (idCounts.get(entry.id) ?? 0) > 1
+          const testIdSuffix = hasDupId ? entryKey : entry.id
+
           const receipt = snapshot.receipts[entry.id]
-          const isInstalled = Boolean(receipt) || (entry.id === 'gakuloader.core')
+          const isSameRepoInstalled = entry.id === 'gakuloader.core' || matchesInstalledReceipt(entry, receipt)
+          const hasConflictingInstall = Boolean(receipt && !matchesInstalledReceipt(entry, receipt))
           const installedVersion = entry.id === 'gakuloader.core' ? snapshot.host.loaderVersion : receipt?.version
-          const latestVersion = entry.releases[0]?.version
-          const hasUpdate = Boolean(isInstalled && latestVersion && installedVersion && latestVersion !== installedVersion)
+          const rawLatestVersion = entry.releases[0]?.version
+          const displayVersion = formatCardVersion(entry, snapshot.catalog)
+          const hasUpdate = Boolean(
+            isSameRepoInstalled && rawLatestVersion && installedVersion && rawLatestVersion !== installedVersion,
+          )
           const staged = snapshot.stagedOperations.some((s) => s.packageId === entry.id)
           const displayName = pickLocalizedText(entry.name, entry.localizedNames, lang)
           const displaySummary = pickLocalizedText(entry.summary, entry.localizedSummaries, lang)
+          const maintainer = getMaintainerDisplay(entry, lang)
+          const isDarkTheme = isDarkAppearanceTheme(snapshot.appearance.theme)
 
           return (
-            <Card key={entry.id} data-testid={`catalog-card-${entry.id}`} className="flex flex-col justify-between">
-              <CardHeader className="pb-2">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="min-w-0 flex-1">
-                    <CardTitle className="flex flex-wrap items-center gap-1.5 text-gaku-md">
-                      <span>{displayName}</span>
-                      {entry.systemPlugin && (
-                        <Badge variant="outline" className="text-gaku-micro">
-                          <RiShieldCheckFill className="size-3" />
-                          {t(lang, 'systemPluginBadge')}
-                        </Badge>
-                      )}
-                    </CardTitle>
-                    <div className="mt-0.5 font-mono text-gaku-micro text-muted-foreground">
-                      {entry.id} {latestVersion ? `· v${latestVersion}` : ''}
+            <Card
+              key={entryKey}
+              data-testid={`catalog-card-${testIdSuffix}`}
+              data-entry-key={entryKey}
+              className="flex flex-col justify-between p-4"
+            >
+              <div>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex min-w-0 flex-1 items-start gap-3">
+                    <PluginIcon
+                      entry={entry}
+                      isDarkTheme={isDarkTheme}
+                      testId={`card-icon-${testIdSuffix}`}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <CardTitle className="truncate text-gaku-md">{displayName}</CardTitle>
+                      <div
+                        className="mt-1 flex flex-wrap items-center gap-1.5"
+                        data-testid={`card-maintainer-${testIdSuffix}`}
+                      >
+                        {entry.distributionChannel !== 'community' && maintainer && (
+                          <span className="truncate text-gaku-xs text-muted-foreground">
+                            {maintainer}
+                          </span>
+                        )}
+                        <ChannelReviewBadges
+                          channel={entry.distributionChannel}
+                          reviewStatus={entry.reviewStatus}
+                          lang={lang}
+                          testIdSuffix={testIdSuffix}
+                        />
+                      </div>
                     </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-1">
-                    <TrustBadge tier={entry.primaryTier} lang={lang} />
-                    {entry.unreviewed && (
-                      <Badge variant="warning" data-testid={`unreviewed-badge-${entry.id}`}>
-                        {t(lang, 'unreviewedBadge')}
-                      </Badge>
-                    )}
-                    {isInstalled && (
-                      <Badge variant={hasUpdate ? 'warning' : 'success'}>
-                        {hasUpdate ? `${t(lang, 'updateAvailableBadge')} (${installedVersion} → ${latestVersion})` : `${t(lang, 'installedBadge')} ${installedVersion}`}
-                      </Badge>
-                    )}
-                    {staged && <Badge variant="default">{t(lang, 'stagedBadge')}</Badge>}
+
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void marketStore.openDetail(entry.id, entry.repoFullName)}
+                      data-testid={`detail-btn-${testIdSuffix}`}
+                    >
+                      {t(lang, 'detailsBtn')}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={entry.withdrawn.withdrawn || !entry.hasRelease}
+                      onClick={() => {
+                        void marketStore.openDetail(entry.id, entry.repoFullName)
+                        void marketStore.planInstall(entry.id, { repoFullName: entry.repoFullName })
+                      }}
+                      data-testid={`install-btn-${testIdSuffix}`}
+                    >
+                      <RiDownload2Fill className="size-3.5" />
+                      {isSameRepoInstalled
+                        ? t(lang, 'updateBtn')
+                        : hasConflictingInstall
+                          ? t(lang, 'replaceBtn')
+                          : t(lang, 'installBtn')}
+                    </Button>
                   </div>
                 </div>
-                <CardDescription className="pt-1 text-gaku-xs">{displaySummary}</CardDescription>
-              </CardHeader>
 
-              <CardContent className="space-y-2.5 pt-1">
+                <p className="mt-2.5 line-clamp-2 text-gaku-xs leading-relaxed text-muted-foreground">
+                  {displaySummary}
+                </p>
+
                 {entry.withdrawn.withdrawn && (
-                  <Alert variant="destructive" className="py-2" data-testid={`withdrawn-alert-${entry.id}`}>
+                  <Alert variant="destructive" className="mt-2.5 py-2" data-testid={`withdrawn-alert-${testIdSuffix}`}>
                     <RiAlertFill className="mt-0.5 size-4 shrink-0" />
                     <AlertDescription className="text-gaku-xs">
                       <div className="font-medium">{t(lang, 'withdrawnAlert')}</div>
@@ -221,52 +281,39 @@ export function DiscoverView({ snapshot }: { snapshot: MarketSnapshot }) {
                     </AlertDescription>
                   </Alert>
                 )}
+              </div>
 
-                {!entry.hasRelease && (
-                  <div
-                    className="flex items-center gap-1.5 rounded border border-dashed px-2.5 py-1.5 text-gaku-xs text-muted-foreground"
-                    title={t(lang, 'noReleaseTooltip')}
-                    data-testid={`no-release-${entry.id}`}
-                  >
-                    <RiInformationFill className="size-3.5 shrink-0" />
-                    <span>{t(lang, 'noReleaseBadge')}</span>
-                  </div>
-                )}
-
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                  <div className="flex flex-wrap gap-1">
-                    {entry.tags.slice(0, 4).map((tg) => (
-                      <span key={tg} className="rounded bg-muted px-1.5 py-0.5 text-gaku-micro text-muted-foreground">
-                        #{tg}
-                      </span>
-                    ))}
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => void marketStore.openDetail(entry.id)}
-                      data-testid={`detail-btn-${entry.id}`}
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  {displayVersion && (
+                    <span
+                      className="font-mono text-gaku-micro text-muted-foreground"
+                      data-testid={`card-version-${testIdSuffix}`}
                     >
-                      {t(lang, 'detailsBtn')}
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      disabled={entry.withdrawn.withdrawn || !entry.hasRelease}
-                      onClick={() => {
-                        void marketStore.openDetail(entry.id)
-                        void marketStore.planInstall(entry.id)
-                      }}
-                      data-testid={`install-btn-${entry.id}`}
-                    >
-                      <RiDownload2Fill className="size-3.5" />
-                      {isInstalled ? t(lang, 'updateBtn') : t(lang, 'installBtn')}
-                    </Button>
-                  </div>
+                      v{displayVersion}
+                    </span>
+                  )}
                 </div>
-              </CardContent>
+                <div className="flex flex-wrap items-center gap-1">
+                  {!entry.hasRelease && (
+                    <Badge
+                      variant="outline"
+                      className="text-muted-foreground"
+                      title={t(lang, 'noReleaseTooltip')}
+                      data-testid={`no-release-${testIdSuffix}`}
+                    >
+                      {t(lang, 'noReleaseBadge')}
+                    </Badge>
+                  )}
+                  {staged && isSameRepoInstalled ? (
+                    <Badge variant="default">{t(lang, 'stagedBadge')}</Badge>
+                  ) : hasUpdate ? (
+                    <Badge variant="warning">{t(lang, 'updateAvailableBadge')}</Badge>
+                  ) : isSameRepoInstalled ? (
+                    <Badge variant="success">{t(lang, 'installedBadge')}</Badge>
+                  ) : null}
+                </div>
+              </div>
             </Card>
           )
         })}

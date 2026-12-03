@@ -883,6 +883,210 @@ void TestBridgeAndStagingEndToEnd() {
     CHECK(uninst["ok"] == true);
 }
 
+void TestForkIdentityChannelSortingAndReplacement() {
+    using namespace GakuMarket;
+    using namespace GakuMarket::Catalog;
+
+    // 1. Same plugin ID from two different repositories -> preserved as two distinct entries!
+    // 2. Custom feed defaults to author + unreviewed, honors explicit distributionChannel, clamps reviewStatus.
+    // 3. Sorting: max(pushedAt, latestRelease.publishedAt) -> manifest updatedAt fallback -> addedAt tiebreaker.
+    const std::string curatedJson = R"({
+      "packages": [
+        {
+          "addedAt": "2026-11-10T00:00:00Z",
+          "distributionChannel": "author",
+          "reviewStatus": "reviewed",
+          "pushedAt": "2026-11-29T08:00:00Z",
+          "manifest": {
+            "schema": "gakuloader-plugin/1",
+            "id": "gakumotion",
+            "kind": "plugin",
+            "name": "GakuMotion",
+            "authors": ["crested-ezios"],
+            "maintainers": ["crested-ezios"],
+            "links": { "repository": "https://github.com/crested-ezios/GakuMotion" },
+            "install": { "layout": "plugins-root", "entryDll": "GakuMotion.dll" }
+          },
+          "releases": [
+            { "version": "0.8.0", "publishedAtUtc": "2026-11-28T08:00:00Z", "downloadUrl": "https://github.com/crested-ezios/GakuMotion/releases/download/v0.8.0/GakuMotion.zip" }
+          ]
+        }
+      ]
+    })";
+
+    const std::string taggedJson = R"({
+      "generatedAt": "2026-12-02T00:00:00Z",
+      "repositories": [
+        {
+          "fullName": "54yq/GakuMotion",
+          "repositoryUrl": "https://github.com/54yq/GakuMotion",
+          "defaultBranch": "main",
+          "stars": 15,
+          "pushedAt": "2026-12-01T12:00:00Z",
+          "addedAt": "2026-12-01T12:00:00Z",
+          "owner": { "login": "54yq", "displayName": "54yq", "profileUrl": "https://github.com/54yq" },
+          "manifest": {
+            "schema": "gakuloader-plugin/1",
+            "id": "gakumotion",
+            "kind": "plugin",
+            "name": "GakuMotion",
+            "authors": ["crested-ezios"],
+            "maintainers": ["54yq"],
+            "upstream": {
+              "repository": "https://github.com/crested-ezios/GakuMotion",
+              "relationship": "fork",
+              "authors": ["crested-ezios"]
+            },
+            "links": { "repository": "https://github.com/54yq/GakuMotion" },
+            "install": { "layout": "plugins-root", "entryDll": "GakuMotion.dll" }
+          },
+          "latestRelease": {
+            "tag": "v0.8.0+gaku1",
+            "version": "0.8.0+gaku1",
+            "publishedAt": "2026-12-01T10:00:00Z",
+            "downloadUrl": "https://github.com/54yq/GakuMotion/releases/download/v0.8.0+gaku1/GakuMotion.zip"
+          }
+        }
+      ]
+    })";
+
+    const std::string customFeedJson = R"({
+      "packages": [
+        {
+          "distributionChannel": "community",
+          "reviewStatus": "reviewed",
+          "manifest": {
+            "schema": "gakuloader-plugin/1",
+            "id": "custom.community-claim",
+            "kind": "plugin",
+            "name": "Custom Community Claim",
+            "updatedAt": "2026-11-25T00:00:00Z",
+            "links": { "repository": "https://github.com/someone/custom-comm" },
+            "install": { "layout": "plugins-root", "entryDll": "CustomComm.dll" }
+          }
+        },
+        {
+          "manifest": {
+            "schema": "gakuloader-plugin/1",
+            "id": "custom.author-default",
+            "kind": "plugin",
+            "name": "Custom Author Default",
+            "updatedAt": "2026-11-20T00:00:00Z",
+            "links": { "repository": "https://github.com/someone/custom-auth" },
+            "install": { "layout": "plugins-root", "entryDll": "CustomAuth.dll" }
+          }
+        }
+      ]
+    })";
+
+    std::vector<ProvenanceSource> curSrcs, tagSrcs, custSrcs;
+    std::map<std::string, PluginManifest> curMans, tagMans, custMans;
+    std::string genAt, err;
+    CHECK(ParseFeedJsonText(curatedJson, TrustTier::Curated, "curated", "Curated", kCuratedFeedUrl,
+        curSrcs, curMans, genAt, err));
+    CHECK(ParseFeedJsonText(taggedJson, TrustTier::GithubDiscovered, "github-snapshot", "Snapshot", kTaggedSnapshotUrl,
+        tagSrcs, tagMans, genAt, err));
+    CHECK(ParseFeedJsonText(customFeedJson, TrustTier::CustomFeed, "my-feed", "My Feed", "https://feed.example.com/feed.json",
+        custSrcs, custMans, genAt, err));
+
+    std::vector<std::pair<PluginManifest, ProvenanceSource>> items;
+    items.emplace_back(curMans.at("gakumotion"), curSrcs[0]);
+    items.emplace_back(tagMans.at("gakumotion"), tagSrcs[0]);
+    items.emplace_back(custMans.at("custom.community-claim"), custSrcs[0]);
+    items.emplace_back(custMans.at("custom.author-default"), custSrcs[1]);
+
+    const auto catalog = MergeCatalogSources(items, {});
+    CHECK(catalog.size() == 4);
+
+    // Default sort order: 54yq/GakuMotion (2026-12-01T12:00:00Z pushedAt) > crested-ezios/GakuMotion (2026-11-29T08:00:00Z)
+    // > custom.community-claim (manifest updatedAt 2026-11-25) > custom.author-default (2026-11-20)
+    CHECK(catalog[0].repoFullName == "54yq/GakuMotion");
+    CHECK(catalog[0].effectiveUpdatedAtUtc == "2026-12-01T12:00:00Z");
+    CHECK(catalog[0].releases[0].version == "0.8.0+gaku1");
+    CHECK(catalog[0].distributionChannel == DistributionChannel::Author);
+    CHECK(catalog[0].reviewStatus == ReviewStatus::Unreviewed);
+
+    CHECK(catalog[1].repoFullName == "crested-ezios/GakuMotion");
+    CHECK(catalog[1].distributionChannel == DistributionChannel::Author);
+    CHECK(catalog[1].reviewStatus == ReviewStatus::Reviewed);
+
+    // custom-feed: honors explicit distributionChannel ("community"), clamps reviewStatus to Unreviewed, preserves CustomFeed tier!
+    CHECK(catalog[2].manifest.id == "custom.community-claim");
+    CHECK(catalog[2].primaryTier == TrustTier::CustomFeed);
+    CHECK(catalog[2].distributionChannel == DistributionChannel::Community);
+    CHECK(catalog[2].reviewStatus == ReviewStatus::Unreviewed);
+    CHECK(catalog[2].unreviewed == true);
+    CHECK(catalog[2].effectiveUpdatedAtUtc == "2026-11-25T00:00:00Z");
+
+    CHECK(catalog[3].manifest.id == "custom.author-default");
+    CHECK(catalog[3].primaryTier == TrustTier::CustomFeed);
+    CHECK(catalog[3].distributionChannel == DistributionChannel::Author);
+    CHECK(catalog[3].reviewStatus == ReviewStatus::Unreviewed);
+
+    // Cross-repo Fork conflict: installed from crested-ezios/GakuMotion -> planning 54yq/GakuMotion requires replacement!
+    InstallReceipt installedRec;
+    installedRec.packageId = "gakumotion";
+    installedRec.version = "0.8.0";
+    installedRec.originTier = TrustTier::Curated;
+    installedRec.originFeedId = "curated";
+    installedRec.repoFullName = "crested-ezios/GakuMotion";
+    installedRec.repositoryUrl = "https://github.com/crested-ezios/GakuMotion";
+    installedRec.ownedFiles = {"plugins/GakuMotion.dll"};
+
+    HostBuildSnapshot host;
+    host.loaderVersion = "1.2.0";
+    MarketConfig cfg;
+
+    // Updating same repo succeeds without replacement prompt
+    const auto sameRepoPlan = ResolveInstallPlan(
+        "gakumotion", catalog, {{"gakumotion", installedRec}}, {}, host, cfg,
+        "", std::nullopt, false, "", "crested-ezios/GakuMotion", false);
+    CHECK(sameRepoPlan.allowed);
+    CHECK(!sameRepoPlan.requiresReplacement);
+
+    // Installing different Fork without confirmReplace is blocked with requiresReplacement
+    const auto forkBlockedPlan = ResolveInstallPlan(
+        "gakumotion", catalog, {{"gakumotion", installedRec}}, {}, host, cfg,
+        "", std::nullopt, false, "", "54yq/GakuMotion", false);
+    CHECK(!forkBlockedPlan.allowed);
+    CHECK(forkBlockedPlan.requiresReplacement);
+    CHECK(forkBlockedPlan.conflictingRepo == "crested-ezios/GakuMotion");
+
+    // Confirming replacement allows staging the Fork
+    const auto forkReplacePlan = ResolveInstallPlan(
+        "gakumotion", catalog, {{"gakumotion", installedRec}}, {}, host, cfg,
+        "", std::nullopt, false, "", "54yq/GakuMotion", true);
+    CHECK(forkReplacePlan.allowed);
+    CHECK(forkReplacePlan.steps.size() == 1);
+    CHECK(forkReplacePlan.steps[0].repoFullName == "54yq/GakuMotion");
+    CHECK(forkReplacePlan.steps[0].targetVersion == "0.8.0+gaku1");
+
+    // Verify icon / iconDark resolution and China mirror rewrite in Bridge snapshot
+    PluginManifest iconMan;
+    CHECK(ParseManifestJsonText(R"({
+      "schema": "gakuloader-plugin/1",
+      "id": "gaku.icon-test",
+      "kind": "plugin",
+      "name": "Icon Test",
+      "icon": "assets/icon-light.svg",
+      "iconDark": "assets/icon-dark.svg",
+      "links": { "repository": "https://github.com/crested-ezios/IconTest" },
+      "install": { "layout": "plugins-root", "entryDll": "IconTest.dll" }
+    })", iconMan, err));
+    ProvenanceSource iconSrc;
+    iconSrc.tier = TrustTier::Curated;
+    iconSrc.feedId = "curated";
+    iconSrc.repoFullName = "crested-ezios/IconTest";
+    iconSrc.defaultBranch = "main";
+    const auto iconCat = MergeCatalogSources({{iconMan, iconSrc}}, {});
+    CHECK(iconCat.size() == 1);
+    CHECK(iconCat[0].iconUrl == "https://raw.githubusercontent.com/crested-ezios/IconTest/main/assets/icon-light.svg");
+    CHECK(iconCat[0].iconDarkUrl == "https://raw.githubusercontent.com/crested-ezios/IconTest/main/assets/icon-dark.svg");
+    const auto mirIcon = GakuMarket::Network::RewriteUrlForMirror(iconCat[0].iconUrl, true, "https://gh-proxy.com/");
+    CHECK(mirIcon.usedMirror);
+    CHECK(mirIcon.effectiveUrl == "https://cdn.jsdelivr.net/gh/crested-ezios/IconTest@main/assets/icon-light.svg");
+}
+
 } // namespace
 
 int main() {
@@ -893,6 +1097,7 @@ int main() {
     RUN_TEST(TestTrustClampingDedupWithdrawnAndOriginPinning);
     RUN_TEST(TestDependencyConflictAndOwnershipResolver);
     RUN_TEST(TestBridgeAndStagingEndToEnd);
+    RUN_TEST(TestForkIdentityChannelSortingAndReplacement);
 
     std::cout << "GakuMarket native tests: " << g_passed << " passed, " << g_failed << " failed.\n";
     return g_failed == 0 ? 0 : 1;

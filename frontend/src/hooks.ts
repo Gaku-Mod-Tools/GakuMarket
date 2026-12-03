@@ -8,8 +8,10 @@ const DARK_THEMES = new Set([0, 1, 4])
 export function useMarketAppearanceEffect(appearance: MarketAppearance | null): void {
   React.useEffect(() => {
     const theme = appearance?.theme ?? 0
+    const themeName = THEME_NAMES[theme] ?? 'dark'
     const root = document.documentElement
-    root.dataset.theme = THEME_NAMES[theme] ?? 'dark'
+    root.dataset.theme = themeName
+    root.dataset.gakuTheme = themeName
     root.classList.toggle('dark', DARK_THEMES.has(theme))
     root.style.zoom = String(appearance?.uiScale ?? 1)
   }, [appearance])

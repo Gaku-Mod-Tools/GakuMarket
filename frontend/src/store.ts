@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import { getMarketBridge } from './bridge'
+import { resolveFallbackLanguage, t, tf } from './i18n'
 import type {
   CatalogEntry,
   InstallPlan,
@@ -8,6 +9,7 @@ import type {
   MarketSnapshot,
   ReleaseChannel,
   TrustTier,
+  UiLanguage,
 } from './protocol'
 
 export interface ActionNotice {
@@ -41,6 +43,10 @@ const INITIAL: MarketStoreState = {
   appearance: { theme: 0, uiScale: 1 },
 }
 
+function errorDetail(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
 class MarketStore {
   private state: MarketStoreState = INITIAL
   private readonly listeners = new Set<() => void>()
@@ -51,6 +57,10 @@ class MarketStore {
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
+  }
+
+  private getLang(): UiLanguage {
+    return this.state.snapshot?.settings.language ?? resolveFallbackLanguage()
   }
 
   private setState(patch: Partial<MarketStoreState>): void {
@@ -74,7 +84,11 @@ class MarketStore {
     this.cleanup()
     const bridge: MarketBridgeClient | null = getMarketBridge()
     if (!bridge) {
-      this.setState({ ready: true, connected: false, error: 'GakuMarket WebView2 bridge is unavailable.' })
+      this.setState({
+        ready: true,
+        connected: false,
+        error: t(this.getLang(), 'bridgeUnavailableError'),
+      })
       return
     }
 
@@ -123,7 +137,7 @@ class MarketStore {
         ready: true,
         connected: false,
         bridgeKind: bridge.kind,
-        error: err instanceof Error ? err.message : String(err),
+        error: tf(this.getLang(), 'bridgeConnectError', { detail: errorDetail(err) }),
       })
     }
   }
@@ -134,65 +148,99 @@ class MarketStore {
     try {
       await bridge.request('catalog.refresh', { forceLiveScan, forceHttpRefresh: true })
     } catch (err) {
-      this.setState({ notice: { kind: 'error', text: err instanceof Error ? err.message : String(err) } })
+      this.setState({
+        notice: { kind: 'error', text: tf(this.getLang(), 'errRefreshCatalog', { detail: errorDetail(err) }) },
+      })
     }
   }
 
-  async openDetail(packageId: string): Promise<void> {
+  async openDetail(packageId: string, repoFullName?: string): Promise<void> {
     const bridge = getMarketBridge()
     if (!bridge) return
-    const localMatch = this.state.snapshot?.catalog.find((c) => c.id === packageId) ?? null
+    const localMatch =
+      this.state.snapshot?.catalog.find(
+        (c) =>
+          c.id === packageId &&
+          (!repoFullName || (c.repoFullName ?? '').toLowerCase() === repoFullName.toLowerCase()),
+      ) ??
+      this.state.snapshot?.catalog.find((c) => c.id === packageId) ??
+      null
     this.setState({ selectedDetail: localMatch, activePlan: null })
     try {
       const detail = await bridge.request('catalog.getDetail', {
         packageId,
-        lang: this.state.snapshot?.settings.language ?? 'zh-CN',
+        ...(repoFullName ? { repoFullName } : {}),
+        lang: this.getLang(),
       })
       this.setState({ selectedDetail: detail })
     } catch (err) {
-      this.setState({ notice: { kind: 'error', text: err instanceof Error ? err.message : String(err) } })
+      this.setState({
+        notice: { kind: 'error', text: tf(this.getLang(), 'errOpenDetail', { detail: errorDetail(err) }) },
+      })
     }
   }
 
   async planInstall(
     packageId: string,
-    opts?: { version?: string; channel?: ReleaseChannel; confirmOriginSwitch?: boolean; feedId?: string },
+    opts?: {
+      repoFullName?: string
+      version?: string
+      channel?: ReleaseChannel
+      confirmOriginSwitch?: boolean
+      confirmReplace?: boolean
+      feedId?: string
+    },
   ): Promise<InstallPlan | null> {
     const bridge = getMarketBridge()
     if (!bridge) return null
     try {
       const plan = await bridge.request('package.planInstall', {
         packageId,
+        repoFullName: opts?.repoFullName,
         version: opts?.version,
         channel: opts?.channel,
         confirmOriginSwitch: opts?.confirmOriginSwitch,
+        confirmReplace: opts?.confirmReplace,
         feedId: opts?.feedId,
       })
       this.setState({ activePlan: plan })
       return plan
     } catch (err) {
-      this.setState({ notice: { kind: 'error', text: err instanceof Error ? err.message : String(err) } })
+      this.setState({
+        notice: { kind: 'error', text: tf(this.getLang(), 'errPlanInstall', { detail: errorDetail(err) }) },
+      })
       return null
     }
   }
 
   async executeInstall(
     packageId: string,
-    opts?: { version?: string; channel?: ReleaseChannel; confirmOriginSwitch?: boolean; feedId?: string },
+    opts?: {
+      repoFullName?: string
+      version?: string
+      channel?: ReleaseChannel
+      confirmOriginSwitch?: boolean
+      confirmReplace?: boolean
+      feedId?: string
+    },
   ): Promise<void> {
     const bridge = getMarketBridge()
     if (!bridge) return
     try {
       await bridge.request('package.install', {
         packageId,
+        repoFullName: opts?.repoFullName,
         version: opts?.version,
         channel: opts?.channel,
         confirmOriginSwitch: opts?.confirmOriginSwitch,
+        confirmReplace: opts?.confirmReplace,
         feedId: opts?.feedId,
       })
       this.setState({ activePlan: null })
     } catch (err) {
-      this.setState({ notice: { kind: 'error', text: err instanceof Error ? err.message : String(err) } })
+      this.setState({
+        notice: { kind: 'error', text: tf(this.getLang(), 'errExecuteInstall', { detail: errorDetail(err) }) },
+      })
     }
   }
 
@@ -202,9 +250,14 @@ class MarketStore {
     try {
       await bridge.request('package.uninstall', { packageId, dllFilename })
       const snap = await bridge.request('state.get', {})
-      this.setState({ snapshot: snap, notice: { kind: 'info', text: `Staged uninstall for ${packageId}` } })
+      this.setState({
+        snapshot: snap,
+        notice: { kind: 'info', text: tf(this.getLang(), 'noticeStagedUninstall', { id: packageId }) },
+      })
     } catch (err) {
-      this.setState({ notice: { kind: 'error', text: err instanceof Error ? err.message : String(err) } })
+      this.setState({
+        notice: { kind: 'error', text: tf(this.getLang(), 'errUninstall', { detail: errorDetail(err) }) },
+      })
     }
   }
 
@@ -216,7 +269,9 @@ class MarketStore {
       const snap = await bridge.request('state.get', {})
       this.setState({ snapshot: snap })
     } catch (err) {
-      this.setState({ notice: { kind: 'error', text: err instanceof Error ? err.message : String(err) } })
+      this.setState({
+        notice: { kind: 'error', text: tf(this.getLang(), 'errSetEnabled', { detail: errorDetail(err) }) },
+      })
     }
   }
 
@@ -231,7 +286,9 @@ class MarketStore {
       const snap = await bridge.request('state.get', {})
       this.setState({ snapshot: snap })
     } catch (err) {
-      this.setState({ notice: { kind: 'error', text: err instanceof Error ? err.message : String(err) } })
+      this.setState({
+        notice: { kind: 'error', text: tf(this.getLang(), 'errSetPreferences', { detail: errorDetail(err) }) },
+      })
     }
   }
 
@@ -241,38 +298,67 @@ class MarketStore {
     try {
       await bridge.request('package.switchOrigin', { packageId, feedId, tier, sourceUrl })
       const snap = await bridge.request('state.get', {})
-      this.setState({ snapshot: snap, notice: { kind: 'success', text: `Switched pinned origin for ${packageId}` } })
+      this.setState({
+        snapshot: snap,
+        notice: { kind: 'success', text: tf(this.getLang(), 'noticeOriginSwitched', { id: packageId }) },
+      })
     } catch (err) {
-      this.setState({ notice: { kind: 'error', text: err instanceof Error ? err.message : String(err) } })
+      this.setState({
+        notice: { kind: 'error', text: tf(this.getLang(), 'errSwitchOrigin', { detail: errorDetail(err) }) },
+      })
     }
   }
 
   async stageAllOfficial(): Promise<void> {
     const bridge = getMarketBridge()
     if (!bridge) return
-    await bridge.request('updates.stageAllOfficial', {})
+    try {
+      await bridge.request('updates.stageAllOfficial', {})
+    } catch (err) {
+      this.setState({
+        notice: { kind: 'error', text: tf(this.getLang(), 'errStageOfficial', { detail: errorDetail(err) }) },
+      })
+    }
   }
 
   async armUpdaterOnExit(armed: boolean): Promise<void> {
     const bridge = getMarketBridge()
     if (!bridge) return
-    await bridge.request('updates.armOnExit', { armed })
-    const snap = await bridge.request('state.get', {})
-    this.setState({ snapshot: snap })
+    try {
+      await bridge.request('updates.armOnExit', { armed })
+      const snap = await bridge.request('state.get', {})
+      this.setState({ snapshot: snap })
+    } catch (err) {
+      this.setState({
+        notice: { kind: 'error', text: tf(this.getLang(), 'errArmOnExit', { detail: errorDetail(err) }) },
+      })
+    }
   }
 
   async applyNow(): Promise<void> {
     const bridge = getMarketBridge()
     if (!bridge) return
-    await bridge.request('updates.applyNow', { launchUpdaterOnExit: true })
+    try {
+      await bridge.request('updates.applyNow', { launchUpdaterOnExit: true })
+    } catch (err) {
+      this.setState({
+        notice: { kind: 'error', text: tf(this.getLang(), 'errApplyNow', { detail: errorDetail(err) }) },
+      })
+    }
   }
 
   async cancelStaged(txId?: string): Promise<void> {
     const bridge = getMarketBridge()
     if (!bridge) return
-    await bridge.request('updates.cancelStaged', { txId })
-    const snap = await bridge.request('state.get', {})
-    this.setState({ snapshot: snap })
+    try {
+      await bridge.request('updates.cancelStaged', { txId })
+      const snap = await bridge.request('state.get', {})
+      this.setState({ snapshot: snap })
+    } catch (err) {
+      this.setState({
+        notice: { kind: 'error', text: tf(this.getLang(), 'errCancelStaged', { detail: errorDetail(err) }) },
+      })
+    }
   }
 
   async addFeed(id: string, name: string, url: string, expectedSha256 = ''): Promise<void> {
@@ -281,26 +367,43 @@ class MarketStore {
     try {
       await bridge.request('feeds.add', { id, name, url, expectedSha256 })
       const snap = await bridge.request('state.get', {})
-      this.setState({ snapshot: snap, notice: { kind: 'success', text: `Added feed ${name}` } })
+      this.setState({
+        snapshot: snap,
+        notice: { kind: 'success', text: tf(this.getLang(), 'noticeFeedAdded', { name }) },
+      })
     } catch (err) {
-      this.setState({ notice: { kind: 'error', text: err instanceof Error ? err.message : String(err) } })
+      this.setState({
+        notice: { kind: 'error', text: tf(this.getLang(), 'errAddFeed', { detail: errorDetail(err) }) },
+      })
     }
   }
 
   async toggleFeed(id: string, enabled: boolean): Promise<void> {
     const bridge = getMarketBridge()
     if (!bridge) return
-    await bridge.request('feeds.update', { id, enabled })
-    const snap = await bridge.request('state.get', {})
-    this.setState({ snapshot: snap })
+    try {
+      await bridge.request('feeds.update', { id, enabled })
+      const snap = await bridge.request('state.get', {})
+      this.setState({ snapshot: snap })
+    } catch (err) {
+      this.setState({
+        notice: { kind: 'error', text: tf(this.getLang(), 'errToggleFeed', { detail: errorDetail(err) }) },
+      })
+    }
   }
 
   async removeFeed(id: string): Promise<void> {
     const bridge = getMarketBridge()
     if (!bridge) return
-    await bridge.request('feeds.remove', { id })
-    const snap = await bridge.request('state.get', {})
-    this.setState({ snapshot: snap })
+    try {
+      await bridge.request('feeds.remove', { id })
+      const snap = await bridge.request('state.get', {})
+      this.setState({ snapshot: snap })
+    } catch (err) {
+      this.setState({
+        notice: { kind: 'error', text: tf(this.getLang(), 'errRemoveFeed', { detail: errorDetail(err) }) },
+      })
+    }
   }
 
   async updateSettings(patch: import('./protocol').MarketMethods['settings.update']['params']): Promise<void> {
@@ -309,9 +412,14 @@ class MarketStore {
     try {
       await bridge.request('settings.update', patch ?? {})
       const snap = await bridge.request('state.get', {})
-      this.setState({ snapshot: snap, notice: { kind: 'success', text: 'Settings saved' } })
+      this.setState({
+        snapshot: snap,
+        notice: { kind: 'success', text: t(this.getLang(), 'noticeSettingsSaved') },
+      })
     } catch (err) {
-      this.setState({ notice: { kind: 'error', text: err instanceof Error ? err.message : String(err) } })
+      this.setState({
+        notice: { kind: 'error', text: tf(this.getLang(), 'errSaveSettings', { detail: errorDetail(err) }) },
+      })
     }
   }
 

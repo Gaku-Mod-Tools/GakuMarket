@@ -8,7 +8,6 @@ import {
   RiPlugFill,
   RiRefreshFill,
   RiSettings3Fill,
-  RiStore2Fill,
   RiUploadCloud2Fill,
 } from '@remixicon/react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -19,7 +18,7 @@ import { InstalledView } from '@/components/InstalledView'
 import { SettingsView } from '@/components/SettingsView'
 import { cn } from '@/lib/utils'
 import { useMarketAppearanceEffect, useMarketTextInputBridge } from './hooks'
-import { t } from './i18n'
+import { resolveFallbackLanguage, t } from './i18n'
 import { marketStore, useMarketStore } from './store'
 
 type TabId = 'discover' | 'installed' | 'settings'
@@ -46,22 +45,23 @@ export default function App() {
   useMarketTextInputBridge(supportedMethods.includes('shell.setTextInputActive'))
 
   if (!ready || !connected || !snapshot) {
+    const fallbackLang = resolveFallbackLanguage()
     return (
       <div className="flex h-full min-h-full w-full flex-col items-center justify-center gap-4 bg-background p-6 text-muted-foreground">
         {error ? (
-          <div className="flex max-w-md flex-col items-center gap-3 rounded-xl border bg-card p-6 text-center shadow-sm">
+          <div className="flex max-w-md flex-col items-center gap-3 rounded-md border bg-card p-5 text-center">
             <RiPlugFill className="size-6 text-destructive" />
-            <p className="text-gaku-md font-medium text-foreground">GakuMarket Bridge Unavailable</p>
+            <p className="text-gaku-md font-medium text-foreground">{t(fallbackLang, 'bridgeUnavailableTitle')}</p>
             <p className="text-gaku-xs">{error}</p>
             <Button type="button" variant="outline" size="sm" onClick={() => void marketStore.start()}>
               <RiRefreshFill className="size-4" />
-              Reconnect
+              {t(fallbackLang, 'reconnectBtn')}
             </Button>
           </div>
         ) : (
           <div className="flex flex-col items-center gap-2.5">
             <RiLoader4Fill className="size-7 animate-spin text-primary" />
-            <p className="text-gaku-base">Connecting to GakuMarket…</p>
+            <p className="text-gaku-base">{t(fallbackLang, 'connectingLabel')}</p>
           </div>
         )}
       </div>
@@ -77,22 +77,14 @@ export default function App() {
         <Alert variant="warning" className="rounded-none border-x-0 border-t-0 py-1.5" data-testid="mock-banner">
           <RiFlaskFill className="size-4" />
           <AlertDescription className="text-gaku-xs">
-            GakuMarket Preview Mode (Mock Bridge)
+            {t(lang, 'previewModeBanner')}
           </AlertDescription>
         </Alert>
       )}
 
       {/* Header & Tabs */}
-      <header className="flex w-full shrink-0 flex-wrap items-center justify-between gap-3 border-b bg-card/70 px-5 py-3">
-        <div className="flex items-center gap-3">
-          <div className="flex size-9 items-center justify-center rounded-lg bg-primary/15 text-primary">
-            <RiStore2Fill className="size-5" />
-          </div>
-          <div>
-            <h1 className="text-gaku-lg font-semibold leading-tight">{t(lang, 'appTitle')}</h1>
-            <p className="text-gaku-xs text-muted-foreground">{t(lang, 'appSubtitle')}</p>
-          </div>
-        </div>
+      <header className="flex w-full shrink-0 flex-wrap items-center justify-between gap-3 border-b bg-card px-5 py-3">
+        <h1 className="text-gaku-title font-semibold leading-tight tracking-tight">{t(lang, 'appTitle')}</h1>
 
         <nav className="flex flex-wrap items-center gap-1.5" role="tablist">
           <Button
@@ -120,7 +112,7 @@ export default function App() {
                   'ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 font-mono text-gaku-micro font-semibold',
                   activeTab === 'installed'
                     ? 'bg-primary-foreground/20 text-primary-foreground'
-                    : 'bg-warning/20 text-warning',
+                    : 'border border-warning/50 bg-warning/20 text-foreground',
                 )}
                 data-testid="tab-installed-pending-badge"
               >

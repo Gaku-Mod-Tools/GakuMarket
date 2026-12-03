@@ -50,6 +50,32 @@ inline ReleaseChannel ChannelFromString(const std::string& s) {
     return (s == "prerelease") ? ReleaseChannel::Prerelease : ReleaseChannel::Stable;
 }
 
+enum class DistributionChannel {
+    Community = 0,
+    Author = 1,
+};
+
+inline const char* DistributionChannelToString(DistributionChannel ch) {
+    return ch == DistributionChannel::Community ? "community" : "author";
+}
+
+inline DistributionChannel DistributionChannelFromString(const std::string& s) {
+    return (s == "community") ? DistributionChannel::Community : DistributionChannel::Author;
+}
+
+enum class ReviewStatus {
+    Reviewed = 0,
+    Unreviewed = 1,
+};
+
+inline const char* ReviewStatusToString(ReviewStatus st) {
+    return st == ReviewStatus::Reviewed ? "reviewed" : "unreviewed";
+}
+
+inline ReviewStatus ReviewStatusFromString(const std::string& s) {
+    return (s == "reviewed") ? ReviewStatus::Reviewed : ReviewStatus::Unreviewed;
+}
+
 enum class ProxyMode {
     System = 0,
     Direct = 1,
@@ -133,6 +159,24 @@ struct ManifestInstallConfig {
     std::vector<std::string> allowlist;
 };
 
+struct UpstreamInfo {
+    std::string repositoryUrl;
+    std::string relationship; // "fork" | "port" | "rehost" | ...
+    std::vector<std::string> authors;
+    std::string baseVersion;
+
+    bool Present() const noexcept {
+        return !repositoryUrl.empty() || !relationship.empty();
+    }
+};
+
+struct OwnerProfile {
+    std::string login;
+    std::string displayName;
+    std::string avatarUrl;
+    std::string profileUrl;
+};
+
 struct PluginManifest {
     std::string schema;
     std::string id;
@@ -142,15 +186,21 @@ struct PluginManifest {
     std::map<std::string, std::string> localizedNames;
     std::string summary;
     std::map<std::string, std::string> localizedSummaries;
+    std::string version;
     std::vector<std::string> authors;
     std::vector<std::string> maintainers;
     std::string license;
     std::vector<std::string> categories;
     std::vector<std::string> tags;
     std::string icon;
+    std::string iconDark;
     std::string repositoryUrl;
     std::string issuesUrl;
     std::string homepageUrl;
+    std::string defaultBranch;
+    std::string updatedAtUtc;
+    std::string explicitDistributionChannel; // "" | "community" | "author"
+    std::optional<UpstreamInfo> upstream;
     std::string minLoaderVersion;
     uint32_t abiVersion{1};
     std::vector<ManifestDependency> dependencies;
@@ -178,6 +228,15 @@ struct ProvenanceSource {
     std::string feedName;
     std::string sourceUrl;
     std::string repoFullName; // owner/repo
+    std::string defaultBranch;
+    std::string explicitDistributionChannel; // "" | "community" | "author"
+    std::string explicitReviewStatus; // "" | "reviewed" | "unreviewed"
+    std::string pushedAtUtc;
+    std::string addedAtUtc;
+    std::string updatedAtUtc;
+    uint32_t stars{0};
+    OwnerProfile owner;
+    std::optional<UpstreamInfo> upstream;
     std::vector<ReleaseAssetInfo> releases;
     bool hasRelease{false};
 };
@@ -191,9 +250,14 @@ struct WithdrawnInfo {
 
 struct CatalogEntry {
     PluginManifest manifest;
+    std::string entryKey;
+    std::string repoFullName;
+    std::string defaultBranch{"main"};
     TrustTier primaryTier{TrustTier::LocalManual};
     std::string primaryFeedId;
     std::string primarySourceUrl;
+    DistributionChannel distributionChannel{DistributionChannel::Author};
+    ReviewStatus reviewStatus{ReviewStatus::Unreviewed};
     std::vector<ProvenanceSource> allSources;
     std::vector<ReleaseAssetInfo> releases;
     bool hasRelease{false};
@@ -201,8 +265,16 @@ struct CatalogEntry {
     WithdrawnInfo withdrawn;
     std::map<std::string, std::string> readmeByLang; // "zh-CN", "en", "ja", "default"
     std::string changelog;
+    OwnerProfile owner;
     uint32_t stars{0};
+    std::string addedAtUtc;
+    std::string pushedAtUtc;
+    std::string latestReleaseAtUtc;
+    std::string manifestUpdatedAtUtc;
+    std::string effectiveUpdatedAtUtc;
     std::string updatedAtUtc;
+    std::string iconUrl;
+    std::string iconDarkUrl;
 };
 
 struct InstallReceipt {
@@ -213,6 +285,8 @@ struct InstallReceipt {
     TrustTier originTier{TrustTier::LocalManual};
     std::string originFeedId;
     std::string originUrl;
+    std::string repoFullName;
+    std::string repositoryUrl;
     ReleaseChannel channel{ReleaseChannel::Stable};
     std::string pinnedVersion;
     std::string installedAtUtc;
@@ -282,6 +356,7 @@ struct PlannedInstallStep {
     std::string targetVersion;
     TrustTier tier{TrustTier::LocalManual};
     std::string feedId;
+    std::string repoFullName;
     bool isDependency{false};
     bool isUpdate{false};
     bool requiresSignature{false};
@@ -291,6 +366,10 @@ struct PlannedInstallStep {
 struct InstallPlan {
     bool allowed{false};
     std::string blockReason;
+    bool requiresReplacement{false};
+    std::string conflictingPackageId;
+    std::string conflictingRepo;
+    std::string conflictingVersion;
     OriginPinStatus originPin;
     std::vector<PlannedInstallStep> steps;
     std::vector<std::string> optionalRecommendations;

@@ -1,7 +1,10 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { beforeEach, describe, expect, it } from 'vitest'
+import userEvent from '@testing-library/user-event'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
 import { MockMarketBridgeClient, setMarketBridge } from './bridge'
+import { Alert, AlertDescription } from './components/ui/alert'
+import { Badge } from './components/ui/badge'
 import { cn } from './lib/utils'
 
 describe('GakuMarket UI', () => {
@@ -18,6 +21,46 @@ describe('GakuMarket UI', () => {
     expect(merged).toContain('text-gaku-xs')
   })
 
+  it('syncs both data-theme and data-gaku-theme for light themes and uses high-contrast warning text', async () => {
+    mockBridge = new MockMarketBridgeClient({
+      appearance: { theme: 2, uiScale: 1 },
+      stagedOperations: [
+        {
+          txId: 'tx-1',
+          packageId: 'gaku.motion',
+          kind: 'plugin',
+          action: 'update',
+          targetVersion: '0.8.0',
+          requiresCoreUpdater: false,
+          verifyOfficialSignature: false,
+          fileCount: 1,
+        },
+      ],
+    })
+    setMarketBridge(mockBridge)
+
+    render(<App />)
+    await waitFor(() => {
+      expect(screen.getByTestId('unreviewed-warning-banner')).toBeInTheDocument()
+    })
+
+    expect(document.documentElement.dataset.theme).toBe('paper')
+    expect(document.documentElement.dataset.gakuTheme).toBe('paper')
+    expect(screen.getByTestId('unreviewed-warning-banner')).toHaveClass('text-foreground')
+    expect(screen.getByTestId('tab-installed-pending-badge')).toHaveClass('text-foreground')
+
+    const { container } = render(
+      <>
+        <Alert variant="warning">
+          <AlertDescription>Warning text</AlertDescription>
+        </Alert>
+        <Badge variant="warning">Warning badge</Badge>
+      </>,
+    )
+    expect(container.querySelector('[role="alert"]')).toHaveClass('text-foreground')
+    expect(container.querySelector('span')).toHaveClass('text-foreground')
+  })
+
   it('renders discover catalog with trust badges, withdrawn alert, and disabled no-release button', async () => {
     render(<App />)
 
@@ -25,8 +68,12 @@ describe('GakuMarket UI', () => {
       expect(screen.getByTestId('catalog-card-gaku.motion')).toBeInTheDocument()
     })
 
-    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('插件市场')
+    const heading = screen.getByRole('heading', { level: 1 })
+    expect(heading).toHaveTextContent('插件市场')
+    expect(heading).toHaveClass('text-gaku-title', 'font-semibold', 'leading-tight', 'tracking-tight')
+    expect(heading.previousElementSibling).toBeNull()
     expect(screen.queryByText(/Loader v/)).not.toBeInTheDocument()
+    expect(screen.queryByTestId('filter-tag')).not.toBeInTheDocument()
     expect(screen.getByTestId('tab-discover')).toHaveClass('text-primary-foreground', 'text-gaku-xs')
     expect(screen.getByTestId('install-btn-gaku.motion')).toHaveClass('text-primary-foreground', 'text-gaku-xs')
 
@@ -36,10 +83,126 @@ describe('GakuMarket UI', () => {
     expect(screen.getByTestId('no-release-community.wip-pose')).toBeInTheDocument()
     expect(screen.getByTestId('install-btn-community.wip-pose')).toBeDisabled()
 
+    // Card displays left icon, maintainer + channel/review badges, description, top-right actions, and bottom version
+    const motionIconImg = screen.getByTestId('card-icon-gaku.motion').querySelector('img')
+    expect(motionIconImg).toBeInTheDocument()
+    expect(motionIconImg?.getAttribute('src')).toContain('%23e5e7eb') // dark theme icon variant
+    expect(screen.getByTestId('card-icon-community.wip-pose').querySelector('img')).toBeNull() // fallback SVG icon
+
+    expect(screen.getByTestId('channel-badge-gakuloader.core')).toHaveTextContent('社区')
+    expect(screen.getByTestId('channel-badge-gaku.motion')).toHaveTextContent('作者')
+    expect(screen.getByTestId('card-maintainer-gaku.motion')).toHaveTextContent('crested-ezios')
+    expect(screen.getByTestId('channel-badge-community.wip-pose')).toHaveTextContent('作者')
+    expect(screen.getByTestId('unreviewed-badge-community.wip-pose')).toHaveTextContent('未审核')
+    expect(screen.getByTestId('card-version-community.wip-pose')).toHaveTextContent('v0.1.0+gaku1')
+    expect(screen.getByTestId('catalog-card-gaku.motion')).not.toHaveTextContent('#dance')
+    expect(screen.getByTestId('catalog-card-gaku.motion')).not.toHaveTextContent('gaku.motion')
+
+    // Detail modal removes residual "official" / "官方认证" labels
+    fireEvent.click(screen.getByTestId('detail-btn-gakuloader.core'))
+    await waitFor(() => {
+      expect(screen.getByTestId('detail-modal')).toBeInTheDocument()
+    })
+    expect(screen.getByTestId('detail-modal')).not.toHaveTextContent(/官方认证|\bofficial\b/i)
+    fireEvent.click(screen.getByTestId('close-detail-btn'))
+    await waitFor(() => {
+      expect(screen.queryByTestId('detail-modal')).not.toBeInTheDocument()
+    })
+
+    // Channel filter & sort Base UI Select controls work
+    const user = userEvent.setup()
+    await user.click(screen.getByTestId('filter-channel'))
+    await waitFor(() => {
+      expect(screen.getByRole('option', { name: '社区' })).toBeInTheDocument()
+    })
+    await user.click(screen.getByRole('option', { name: '社区' }))
+    await waitFor(() => {
+      expect(screen.getByTestId('catalog-card-gakuloader.core')).toBeInTheDocument()
+      expect(screen.queryByTestId('catalog-card-gaku.motion')).not.toBeInTheDocument()
+    })
+    await user.click(screen.getByTestId('filter-channel'))
+    await waitFor(() => {
+      expect(screen.getByRole('option', { name: '全部渠道' })).toBeInTheDocument()
+    })
+    await user.click(screen.getByRole('option', { name: '全部渠道' }))
+    await waitFor(() => {
+      expect(screen.getByTestId('catalog-card-gaku.motion')).toBeInTheDocument()
+    })
+
     // Opt-out of unreviewed GitHub discovered repos
     fireEvent.click(screen.getByTestId('toggle-hide-unreviewed'))
     await waitFor(() => {
       expect(screen.queryByTestId('catalog-card-community.wip-pose')).not.toBeInTheDocument()
+    })
+  })
+
+  it('supports same-ID fork coexistence, A+fork.B version display, sorting, and cross-repo replacement prompt', async () => {
+    const forkMock = new MockMarketBridgeClient()
+    const snap = await forkMock.request('state.get', {})
+    const motion = snap.catalog.find((c) => c.id === 'gaku.motion')!
+    const forkBridge = new MockMarketBridgeClient({
+      catalog: [
+        motion,
+        {
+          ...motion,
+          entryKey: 'gaku.motion#54yq/gakumotion',
+          repoFullName: '54yq/GakuMotion',
+          maintainers: ['54yq'],
+          repositoryUrl: 'https://github.com/54yq/GakuMotion',
+          primaryTier: 'github-discovered',
+          primaryFeedId: 'github-snapshot',
+          primarySourceUrl: 'https://github.com/54yq/GakuMotion',
+          distributionChannel: 'author',
+          reviewStatus: 'unreviewed',
+          unreviewed: true,
+          addedAtUtc: '2026-12-02T00:00:00Z',
+          pushedAtUtc: '2026-12-02T08:00:00Z',
+          effectiveUpdatedAtUtc: '2026-12-02T08:00:00Z',
+          upstream: {
+            repositoryUrl: 'https://github.com/Gaku-Mod-Tools/GakuMotion',
+            relationship: 'fork',
+            authors: ['crested-ezios'],
+          },
+          releases: [
+            {
+              version: '1.0.0',
+              prerelease: false,
+              publishedAtUtc: '2026-12-02T08:00:00Z',
+              downloadUrl: 'https://github.com/54yq/GakuMotion/releases/download/v1.0.0/GakuMotion.zip',
+              assetName: 'GakuMotion.zip',
+              sha256: '1111',
+              hasSignature: false,
+              releaseNotes: '',
+              sizeBytes: 1000,
+            },
+          ],
+        },
+      ],
+    })
+    setMarketBridge(forkBridge)
+
+    render(<App />)
+    await waitFor(() => {
+      expect(screen.getByTestId('catalog-card-gaku.motion#54yq/gakumotion')).toBeInTheDocument()
+      expect(screen.getByTestId('catalog-card-gaku.motion#gaku-mod-tools/gakumotion')).toBeInTheDocument()
+    })
+
+    // Fork without +build metadata displays as A+fork.B
+    expect(screen.getByTestId('card-version-gaku.motion#54yq/gakumotion')).toHaveTextContent('v0.8.0+fork.1.0.0')
+    expect(screen.getByTestId('card-maintainer-gaku.motion#54yq/gakumotion')).toHaveTextContent('54yq')
+
+    // Default sort puts 54yq/GakuMotion (2026-12-02) before Gaku-Mod-Tools/GakuMotion (2026-11-29)
+    const cards = document.querySelectorAll('[data-entry-key]')
+    expect(cards[0].getAttribute('data-entry-key')).toBe('gaku.motion#54yq/gakumotion')
+
+    // Installing conflicting fork triggers replacement confirmation instead of silent cross-repo update
+    fireEvent.click(screen.getByTestId('install-btn-gaku.motion#54yq/gakumotion'))
+    await waitFor(() => {
+      expect(screen.getByTestId('confirm-replace-install-btn')).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByTestId('confirm-replace-install-btn'))
+    await waitFor(() => {
+      expect(screen.getByTestId('tab-installed-pending-badge')).toHaveTextContent('1')
     })
   })
 
@@ -67,7 +230,8 @@ describe('GakuMarket UI', () => {
     })
   })
 
-  it('supports installed tab, Magpie auto-stage, loader self-update, and plugin enable toggle', async () => {
+  it('supports installed tab, confirmation dialogs for uninstall and restart, and plugin enable toggle', async () => {
+    const requestSpy = vi.spyOn(mockBridge, 'request')
     render(<App />)
 
     await waitFor(() => {
@@ -80,9 +244,55 @@ describe('GakuMarket UI', () => {
       expect(screen.getByTestId('magpie-autostage-card')).toBeInTheDocument()
     })
 
+    // Uninstall requires confirmation with target, UserData preservation, and irreversibility
+    fireEvent.click(screen.getByTestId('uninstall-btn-gaku.motion'))
+    await waitFor(() => {
+      expect(screen.getByTestId('confirm-uninstall-dialog')).toBeInTheDocument()
+    })
+    expect(screen.getByTestId('confirm-uninstall-dialog')).toHaveTextContent('GakuMotion')
+    expect(screen.getByTestId('confirm-uninstall-dialog')).toHaveTextContent('UserData/')
+    expect(screen.getByTestId('confirm-uninstall-dialog')).toHaveTextContent('无法撤销')
+
+    fireEvent.click(screen.getByTestId('cancel-uninstall-btn'))
+    await waitFor(() => {
+      expect(screen.queryByTestId('confirm-uninstall-dialog')).not.toBeInTheDocument()
+    })
+    expect(requestSpy).not.toHaveBeenCalledWith('package.uninstall', expect.anything())
+
+    fireEvent.click(screen.getByTestId('uninstall-btn-gaku.motion'))
+    await waitFor(() => {
+      expect(screen.getByTestId('confirm-uninstall-btn')).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByTestId('confirm-uninstall-btn'))
+    await waitFor(() => {
+      expect(requestSpy).toHaveBeenCalledWith('package.uninstall', {
+        packageId: 'gaku.motion',
+        dllFilename: 'GakuMotion.dll',
+      })
+    })
+
     fireEvent.click(screen.getByTestId('stage-all-official-btn'))
     await waitFor(() => {
       expect(screen.getByTestId('restart-apply-now-btn')).not.toBeDisabled()
+    })
+
+    // Restart now requires confirmation with pending count and exit impact
+    fireEvent.click(screen.getByTestId('restart-apply-now-btn'))
+    await waitFor(() => {
+      expect(screen.getByTestId('confirm-restart-dialog')).toBeInTheDocument()
+    })
+    expect(screen.getByTestId('confirm-restart-dialog')).toHaveTextContent('2')
+    expect(screen.getByTestId('confirm-restart-dialog')).toHaveTextContent('无法撤销')
+    fireEvent.click(screen.getByTestId('cancel-restart-btn'))
+    expect(requestSpy).not.toHaveBeenCalledWith('updates.applyNow', expect.anything())
+
+    fireEvent.click(screen.getByTestId('restart-apply-now-btn'))
+    await waitFor(() => {
+      expect(screen.getByTestId('confirm-restart-btn')).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByTestId('confirm-restart-btn'))
+    await waitFor(() => {
+      expect(requestSpy).toHaveBeenCalledWith('updates.applyNow', { launchUpdaterOnExit: true })
     })
 
     const toggle = screen.getByTestId('enable-toggle-GakuMotion.dll') as HTMLInputElement
@@ -93,7 +303,7 @@ describe('GakuMarket UI', () => {
     })
   })
 
-  it('supports settings tab without language selector, feeds CRUD, and host-driven i18n sync', async () => {
+  it('supports settings tab without language selector, feed delete confirmation, and host-driven i18n sync', async () => {
     render(<App />)
 
     await waitFor(() => {
@@ -106,6 +316,30 @@ describe('GakuMarket UI', () => {
       expect(screen.getByTestId('custom-feeds-card')).toBeInTheDocument()
     })
     expect(screen.queryByTestId('language-select')).not.toBeInTheDocument()
+
+    // Existing feed delete button has aria-label and requires confirmation
+    const removeSeedBtn = screen.getByTestId('remove-feed-team.mirror')
+    expect(removeSeedBtn).toHaveAttribute('aria-label')
+    fireEvent.click(removeSeedBtn)
+    await waitFor(() => {
+      expect(screen.getByTestId('confirm-remove-feed-dialog')).toBeInTheDocument()
+    })
+    expect(screen.getByTestId('confirm-remove-feed-dialog')).toHaveTextContent('Team Community Feed')
+    expect(screen.getByTestId('confirm-remove-feed-dialog')).toHaveTextContent('https://example.com/gakumas/feed.json')
+    fireEvent.click(screen.getByTestId('cancel-remove-feed-btn'))
+    await waitFor(() => {
+      expect(screen.queryByTestId('confirm-remove-feed-dialog')).not.toBeInTheDocument()
+    })
+    expect(screen.getByTestId('remove-feed-team.mirror')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('remove-feed-team.mirror'))
+    await waitFor(() => {
+      expect(screen.getByTestId('confirm-remove-feed-btn')).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByTestId('confirm-remove-feed-btn'))
+    await waitFor(() => {
+      expect(screen.queryByTestId('remove-feed-team.mirror')).not.toBeInTheDocument()
+    })
 
     fireEvent.change(screen.getByTestId('new-feed-id'), { target: { value: 'custom.test' } })
     fireEvent.change(screen.getByTestId('new-feed-name'), { target: { value: 'Custom Test' } })
@@ -123,6 +357,7 @@ describe('GakuMarket UI', () => {
     await waitFor(() => {
       expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('插件市場')
       expect(screen.getByTestId('tab-discover')).toHaveTextContent('發現插件')
+      expect(screen.getByTestId('proxy-mode-select')).toHaveTextContent('系統代理')
     })
 
     // Host switches language to English
@@ -132,6 +367,7 @@ describe('GakuMarket UI', () => {
     await waitFor(() => {
       expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Plugin Marketplace')
       expect(screen.getByTestId('tab-discover')).toHaveTextContent('Discover')
+      expect(screen.getByTestId('tab-installed')).toHaveTextContent('Installed & updates')
     })
 
     // Host switches language to Japanese
@@ -141,6 +377,7 @@ describe('GakuMarket UI', () => {
     await waitFor(() => {
       expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('プラグインマーケット')
       expect(screen.getByTestId('tab-discover')).toHaveTextContent('プラグイン検索')
+      expect(screen.getByTestId('proxy-mode-select')).toHaveTextContent('システムプロキシ')
     })
   })
 })

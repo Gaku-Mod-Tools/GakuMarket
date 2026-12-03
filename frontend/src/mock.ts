@@ -14,6 +14,39 @@ function clone<T>(v: T): T {
   return JSON.parse(JSON.stringify(v)) as T
 }
 
+function resolvePreviewThemeFromUrl(): number {
+  if (typeof window === 'undefined') return 0
+  const param = new URLSearchParams(window.location.search).get('theme')?.toLowerCase()
+  switch (param) {
+    case 'sapphire': return 1
+    case 'paper': return 2
+    case 'apple-light': return 3
+    case 'apple-dark': return 4
+    default: return 0
+  }
+}
+
+const MOCK_LOADER_LIGHT_SVG =
+  'data:image/svg+xml;utf8,' +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect x="8" y="8" width="48" height="48" rx="10" fill="none" stroke="#2563eb" stroke-width="5"/><path d="M22 32l7 7 13-14" fill="none" stroke="#2563eb" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  )
+const MOCK_LOADER_DARK_SVG =
+  'data:image/svg+xml;utf8,' +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect x="8" y="8" width="48" height="48" rx="10" fill="none" stroke="#60a5fa" stroke-width="5"/><path d="M22 32l7 7 13-14" fill="none" stroke="#60a5fa" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  )
+const MOCK_MOTION_LIGHT_SVG =
+  'data:image/svg+xml;utf8,' +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="24" cy="32" r="12" fill="none" stroke="#1e2023" stroke-width="5"/><path d="M36 44l10-24 10 24" fill="none" stroke="#dc2626" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  )
+const MOCK_MOTION_DARK_SVG =
+  'data:image/svg+xml;utf8,' +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="24" cy="32" r="12" fill="none" stroke="#e5e7eb" stroke-width="5"/><path d="M36 44l10-24 10 24" fill="none" stroke="#f87171" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  )
+
 export class MockMarketBridgeClient implements MarketBridgeClient {
   readonly kind = 'mock' as const
   private readonly handlers = new Map<MarketEventName, Set<(payload: never) => void>>()
@@ -23,6 +56,9 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
     const catalog: CatalogEntry[] = [
       {
         id: 'gakuloader.core',
+        entryKey: 'gakuloader.core#gaku-mod-tools/gakuloader',
+        repoFullName: 'Gaku-Mod-Tools/GakuLoader',
+        defaultBranch: 'main',
         kind: 'loader',
         systemPlugin: true,
         name: 'GakuLoader',
@@ -32,6 +68,10 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
           'zh-CN': '原生插件宿主、WebView2 管理面板与原子自更新器。',
           ja: 'ネイティブプラグインホストとアトミック自動更新。',
         },
+        icon: 'assets/gakuloader-light.svg',
+        iconDark: 'assets/gakuloader-dark.svg',
+        iconUrl: MOCK_LOADER_LIGHT_SVG,
+        iconDarkUrl: MOCK_LOADER_DARK_SVG,
         authors: ['crested-ezios'],
         maintainers: [],
         license: 'GPL-3.0-only',
@@ -48,8 +88,20 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
         primaryTier: 'official',
         primaryFeedId: 'official',
         primarySourceUrl: 'https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/official.json',
+        distributionChannel: 'community',
+        reviewStatus: 'reviewed',
         hasRelease: true,
         unreviewed: false,
+        owner: {
+          login: 'Gaku-Mod-Tools',
+          displayName: 'GakuModTools',
+          profileUrl: 'https://github.com/Gaku-Mod-Tools',
+        },
+        stars: 120,
+        addedAtUtc: '2026-11-01T00:00:00Z',
+        pushedAtUtc: '2026-12-01T10:00:00Z',
+        latestReleaseAtUtc: '2026-12-01T10:00:00Z',
+        effectiveUpdatedAtUtc: '2026-12-01T10:00:00Z',
         withdrawn: { withdrawn: false, reason: '', replacementId: '', severity: 'high' },
         allSources: [
           {
@@ -96,6 +148,9 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
       },
       {
         id: 'gaku.motion',
+        entryKey: 'gaku.motion#gaku-mod-tools/gakumotion',
+        repoFullName: 'Gaku-Mod-Tools/GakuMotion',
+        defaultBranch: 'main',
         kind: 'plugin',
         systemPlugin: false,
         name: 'GakuMotion',
@@ -105,8 +160,12 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
           'zh-CN': '面向学园偶像大师的动作、表情与舞蹈控制插件。',
           ja: '学マス向けモーション・表情・ダンス制御プラグイン。',
         },
+        icon: 'assets/branding/gakumotion-icon-light.svg',
+        iconDark: 'assets/branding/gakumotion-icon-dark.svg',
+        iconUrl: MOCK_MOTION_LIGHT_SVG,
+        iconDarkUrl: MOCK_MOTION_DARK_SVG,
         authors: ['crested-ezios'],
-        maintainers: [],
+        maintainers: ['crested-ezios'],
         license: 'MIT',
         categories: ['animation', 'camera'],
         tags: ['dance', 'vmd', 'pose'],
@@ -121,8 +180,20 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
         primaryTier: 'curated',
         primaryFeedId: 'curated',
         primarySourceUrl: 'https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/curated.json',
+        distributionChannel: 'author',
+        reviewStatus: 'reviewed',
         hasRelease: true,
         unreviewed: false,
+        owner: {
+          login: 'crested-ezios',
+          displayName: 'crested-ezios',
+          profileUrl: 'https://github.com/crested-ezios',
+        },
+        stars: 85,
+        addedAtUtc: '2026-11-10T00:00:00Z',
+        pushedAtUtc: '2026-11-29T08:00:00Z',
+        latestReleaseAtUtc: '2026-11-28T08:00:00Z',
+        effectiveUpdatedAtUtc: '2026-11-29T08:00:00Z',
         withdrawn: { withdrawn: false, reason: '', replacementId: '', severity: 'high' },
         allSources: [
           {
@@ -199,12 +270,16 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
       },
       {
         id: 'community.wip-pose',
+        entryKey: 'community.wip-pose#community-dev/wip-pose-helper',
+        repoFullName: 'community-dev/wip-pose-helper',
+        defaultBranch: 'main',
         kind: 'plugin',
         systemPlugin: false,
         name: 'Community WIP Pose Helper',
         localizedNames: { 'zh-CN': '社区实验姿势助手' },
         summary: 'Discovered via gakuloader-plugin topic; awaiting first release.',
         localizedSummaries: { 'zh-CN': '通过 GitHub Topic 自动发现，仓库尚无正式 Release 资产。' },
+        version: '0.1.0+gaku1',
         authors: ['community-dev'],
         maintainers: [],
         license: 'MIT',
@@ -221,8 +296,18 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
         primaryTier: 'github-discovered',
         primaryFeedId: 'github-live',
         primarySourceUrl: 'https://github.com/community-dev/wip-pose-helper',
+        distributionChannel: 'author',
+        reviewStatus: 'unreviewed',
         hasRelease: false,
         unreviewed: true,
+        owner: {
+          login: 'community-dev',
+          profileUrl: 'https://github.com/community-dev',
+        },
+        stars: 12,
+        addedAtUtc: '2026-12-01T06:00:00Z',
+        pushedAtUtc: '2026-12-01T05:00:00Z',
+        effectiveUpdatedAtUtc: '2026-12-01T05:00:00Z',
         withdrawn: { withdrawn: false, reason: '', replacementId: '', severity: 'high' },
         allSources: [
           {
@@ -239,6 +324,9 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
       },
       {
         id: 'legacy.unsafe-cam',
+        entryKey: 'legacy.unsafe-cam#legacy/unsafe-cam',
+        repoFullName: 'legacy/unsafe-cam',
+        defaultBranch: 'main',
         kind: 'plugin',
         systemPlugin: false,
         name: 'Legacy Unsafe Camera',
@@ -261,8 +349,13 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
         primaryTier: 'curated',
         primaryFeedId: 'curated',
         primarySourceUrl: 'https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/curated.json',
+        distributionChannel: 'author',
+        reviewStatus: 'reviewed',
         hasRelease: true,
         unreviewed: false,
+        addedAtUtc: '2026-10-01T00:00:00Z',
+        latestReleaseAtUtc: '2026-10-01T00:00:00Z',
+        effectiveUpdatedAtUtc: '2026-10-01T00:00:00Z',
         withdrawn: {
           withdrawn: true,
           reason: 'Conflicts with GakuLoader Camera Authority and causes IL2CPP crashes.',
@@ -334,6 +427,8 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
           originTier: 'official',
           originFeedId: 'official',
           originUrl: 'https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/official.json',
+          repoFullName: 'Gaku-Mod-Tools/GakuMarket',
+          repositoryUrl: 'https://github.com/Gaku-Mod-Tools/GakuMarket',
           channel: 'stable',
           pinnedVersion: '',
           installedAtUtc: '2026-12-01T09:00:00Z',
@@ -351,6 +446,8 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
           originTier: 'github-discovered',
           originFeedId: 'github-live',
           originUrl: 'https://github.com/Gaku-Mod-Tools/GakuMotion',
+          repoFullName: 'Gaku-Mod-Tools/GakuMotion',
+          repositoryUrl: 'https://github.com/Gaku-Mod-Tools/GakuMotion',
           channel: 'stable',
           pinnedVersion: '',
           installedAtUtc: '2026-11-20T09:00:00Z',
@@ -418,7 +515,7 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
         warnings: [],
       },
       busy: { active: false, jobKind: '' },
-      appearance: { theme: 0, uiScale: 1 },
+      appearance: { theme: resolvePreviewThemeFromUrl(), uiScale: 1 },
       ...initial,
     }
   }
@@ -456,28 +553,47 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
         return { jobId: 'mock-refresh', started: true } as MarketMethods[M]['result']
       }
       case 'catalog.getDetail': {
-        const entry = this.snapshot.catalog.find((c) => c.id === p.packageId)
+        const repoHint = typeof p.repoFullName === 'string' ? p.repoFullName.toLowerCase() : ''
+        const entry =
+          this.snapshot.catalog.find(
+            (c) => c.id === p.packageId && (!repoHint || (c.repoFullName ?? '').toLowerCase() === repoHint),
+          ) ?? this.snapshot.catalog.find((c) => c.id === p.packageId)
         if (!entry) throw new Error('Not found')
         return clone(entry) as MarketMethods[M]['result']
       }
       case 'package.planInstall': {
-        const entry = this.snapshot.catalog.find((c) => c.id === p.packageId)
+        const repoHint = typeof p.repoFullName === 'string' ? p.repoFullName.toLowerCase() : ''
+        const entry =
+          this.snapshot.catalog.find(
+            (c) => c.id === p.packageId && (!repoHint || (c.repoFullName ?? '').toLowerCase() === repoHint),
+          ) ?? this.snapshot.catalog.find((c) => c.id === p.packageId)
         if (!entry) throw new Error('Not found')
         const rec = this.snapshot.receipts[entry.id]
         const targetFeed = (p.feedId as string) || entry.primaryFeedId
-        const originSwitchNeeded = Boolean(rec && rec.originFeedId !== targetFeed && !p.confirmOriginSwitch)
+        const recRepo = (rec?.repoFullName ?? '').toLowerCase()
+        const candRepo = (entry.repoFullName ?? '').toLowerCase()
+        const crossRepoConflict = Boolean(rec && recRepo && candRepo && recRepo !== candRepo && !p.confirmReplace)
+        const originSwitchNeeded = Boolean(
+          !crossRepoConflict && !p.confirmReplace && rec && rec.originFeedId !== targetFeed && !p.confirmOriginSwitch,
+        )
         const plan: InstallPlan = {
-          allowed: !entry.withdrawn.withdrawn && entry.hasRelease && !originSwitchNeeded,
+          allowed: !entry.withdrawn.withdrawn && entry.hasRelease && !crossRepoConflict && !originSwitchNeeded,
+          requiresReplacement: crossRepoConflict,
+          conflictingPackageId: crossRepoConflict ? rec?.packageId : undefined,
+          conflictingRepo: crossRepoConflict ? rec?.repoFullName : undefined,
+          conflictingVersion: crossRepoConflict ? rec?.version : undefined,
           blockReason: entry.withdrawn.withdrawn
             ? entry.withdrawn.reason
             : !entry.hasRelease
               ? 'No release asset available'
-              : originSwitchNeeded
-                ? `Origin Pinning: installed from ${rec.originTier} (${rec.originFeedId}), candidate is ${entry.primaryTier} (${targetFeed}).`
-                : '',
+              : crossRepoConflict
+                ? `Conflicting repository installed for ${entry.id} (${rec.repoFullName} v${rec.version}). Replace existing plugin to install from ${entry.repoFullName}.`
+                : originSwitchNeeded
+                  ? `Origin Pinning: installed from ${rec.originTier} (${rec.originFeedId}), candidate is ${entry.primaryTier} (${targetFeed}).`
+                  : '',
           originPin: {
             pinned: Boolean(rec),
-            originMatches: !rec || rec.originFeedId === targetFeed,
+            originMatches: !rec || (!crossRepoConflict && rec.originFeedId === targetFeed),
             pinnedTier: rec?.originTier ?? 'local-manual',
             pinnedFeedId: rec?.originFeedId ?? '',
             pinnedOriginUrl: rec?.originUrl ?? '',
@@ -496,6 +612,7 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
                   targetVersion: (p.version as string) || entry.releases[0]?.version || '1.0.0',
                   tier: entry.primaryTier,
                   feedId: targetFeed,
+                  repoFullName: entry.repoFullName,
                   isDependency: false,
                   isUpdate: Boolean(rec),
                   requiresSignature: entry.kind === 'loader' || (entry.primaryTier === 'official' && entry.kind === 'system-plugin'),
@@ -511,7 +628,11 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
         return plan as MarketMethods[M]['result']
       }
       case 'package.install': {
-        const entry = this.snapshot.catalog.find((c) => c.id === p.packageId)
+        const repoHint = typeof p.repoFullName === 'string' ? p.repoFullName.toLowerCase() : ''
+        const entry =
+          this.snapshot.catalog.find(
+            (c) => c.id === p.packageId && (!repoHint || (c.repoFullName ?? '').toLowerCase() === repoHint),
+          ) ?? this.snapshot.catalog.find((c) => c.id === p.packageId)
         if (entry && entry.releases.length > 0) {
           this.snapshot.stagedOperations = this.snapshot.stagedOperations.filter((o) => o.packageId !== entry.id)
           this.snapshot.stagedOperations.push({

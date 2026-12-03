@@ -9,7 +9,7 @@ const alertVariants = cva(
       variant: {
         default: 'bg-card text-foreground border-border',
         info: 'border-primary/40 bg-primary/10 text-foreground',
-        warning: 'border-warning/40 bg-warning/10 text-warning',
+        warning: 'border-warning/50 bg-warning/10 text-foreground [&>svg]:text-warning',
         destructive: 'border-destructive/40 bg-destructive/10 text-destructive',
       },
     },

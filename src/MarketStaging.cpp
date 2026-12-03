@@ -301,6 +301,8 @@ bool StagePackageInstallOrUpdate(
     receipt.originTier = source.tier;
     receipt.originFeedId = source.feedId;
     receipt.originUrl = source.sourceUrl;
+    receipt.repoFullName = !source.repoFullName.empty() ? source.repoFullName : entry.repoFullName;
+    receipt.repositoryUrl = entry.manifest.repositoryUrl;
     if (auto pit = config.packagePrefs.find(entry.manifest.id); pit != config.packagePrefs.end()) {
         receipt.channel = pit->second.channel;
         receipt.pinnedVersion = pit->second.pinnedVersion;
@@ -574,6 +576,10 @@ AutoStageResult RunAutoStageOfficial(
             existingReceipt = rit->second;
             currentVer = rit->second.version;
             if (rit->second.originTier != TrustTier::Official) continue; // Origin Pinning!
+            if (!rit->second.repoFullName.empty() && !entry.repoFullName.empty() &&
+                !Utils::IEqualsAscii(rit->second.repoFullName, entry.repoFullName)) {
+                continue; // Never cross-repo auto-update!
+            }
         } else {
             continue; // Not installed; auto-stage only updates installed official/system packages
         }
