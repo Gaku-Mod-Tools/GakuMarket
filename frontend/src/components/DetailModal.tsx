@@ -16,7 +16,13 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Separator } from '@/components/ui/separator'
 import { Skeleton } from '@/components/ui/skeleton'
 import { pickLocalizedText, t, tf, tierLabel } from '@/i18n'
-import { formatCardVersion, matchesInstalledReceipt } from '@/lib/catalogUtils'
+import {
+  comparePackageVersion,
+  formatCardVersion,
+  formatVersionWithRevision,
+  matchesInstalledReceipt,
+  selectCandidateRelease,
+} from '@/lib/catalogUtils'
 import type { CatalogEntry, InstallPlan, MarketSnapshot, ReleaseChannel } from '@/protocol'
 import { marketStore } from '@/store'
 import { isDarkAppearanceTheme, PluginIcon } from './PluginIcon'
@@ -63,7 +69,26 @@ export function DetailModal({
   const displayName = pickLocalizedText(entry.name, entry.localizedNames, lang)
   const displaySummary = pickLocalizedText(entry.summary, entry.localizedSummaries, lang)
   const displayVersion = formatCardVersion(entry, snapshot.catalog)
-  const isSameRepoInstalled = entry.id === 'gakuloader.core' || matchesInstalledReceipt(entry, receipt)
+  const isForkEntry = entry.upstream?.relationship?.toLowerCase() === 'fork'
+  const selectedRelease = selectCandidateRelease(entry, channel, pinnedVersion || undefined) ?? entry.releases[0]
+  const headerVersionText = displayVersion
+    ? isForkEntry
+      ? `v${displayVersion}`
+      : formatVersionWithRevision(displayVersion, selectedRelease?.revision ?? entry.revision, {
+          showZero: Boolean(
+            receipt &&
+              selectedRelease &&
+              receipt.version === selectedRelease.version &&
+              receipt.revision != null &&
+              selectedRelease.revision != null &&
+              receipt.revision !== selectedRelease.revision,
+          ),
+        })
+    : ''
+  const isSameRepoInstalled =
+    entry.id === 'gakuloader.core'
+      ? !receipt || matchesInstalledReceipt(entry, receipt)
+      : matchesInstalledReceipt(entry, receipt)
   const hasConflictingInstall = Boolean(receipt && !matchesInstalledReceipt(entry, receipt))
 
   const exactReadme = entry.readmeByLang?.[lang]
@@ -81,6 +106,29 @@ export function DetailModal({
     Boolean(entry.attemptedReadmeLangs?.includes(lang))
 
   const channelReleases = entry.releases.filter((r) => channel === 'prerelease' || !r.prerelease)
+  const releaseVersionCounts = new Map<string, number>()
+  for (const r of channelReleases) {
+    releaseVersionCounts.set(r.version, (releaseVersionCounts.get(r.version) ?? 0) + 1)
+  }
+  const uniqueChannelReleases = Array.from(
+    channelReleases
+      .reduce((map, r) => {
+        const prev = map.get(r.version)
+        if (!prev || comparePackageVersion(prev.version, prev.revision, r.version, r.revision) < 0) {
+          map.set(r.version, r)
+        }
+        return map
+      }, new Map<string, (typeof channelReleases)[number]>())
+      .values(),
+  )
+  const formatReleaseLabel = (r: (typeof channelReleases)[number]) => {
+    const showZero =
+      (releaseVersionCounts.get(r.version) ?? 0) > 1 ||
+      Boolean(receipt && receipt.version === r.version && receipt.revision != null)
+    return `${formatVersionWithRevision(r.version, r.revision, { showZero })}${
+      r.prerelease ? ` (${t(lang, 'prereleaseTag')})` : ''
+    }`
+  }
 
   return (
     <div
@@ -116,8 +164,10 @@ export function DetailModal({
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-gaku-lg font-semibold">{displayName}</h2>
-                {displayVersion && (
-                  <span className="font-mono text-gaku-xs text-muted-foreground">v{displayVersion}</span>
+                {headerVersionText && (
+                  <span className="font-mono text-gaku-xs text-muted-foreground" data-testid="detail-version">
+                    {headerVersionText}
+                  </span>
                 )}
                 <ChannelReviewBadges
                   channel={entry.distributionChannel}
@@ -126,6 +176,11 @@ export function DetailModal({
                   snapshot={snapshot}
                   lang={lang}
                 />
+                {entry.kind === 'component' && (
+                  <Badge variant="secondary" data-testid="detail-kind-badge">
+                    {t(lang, 'componentBadge')}
+                  </Badge>
+                )}
               </div>
               <p className="mt-0.5 text-gaku-xs text-muted-foreground">
                 <span className="font-mono">{entry.id}</span>
@@ -192,12 +247,7 @@ export function DetailModal({
                 }}
                 items={{
                   '': t(lang, 'latestInChannel'),
-                  ...Object.fromEntries(
-                    channelReleases.map((r) => [
-                      r.version,
-                      `v${r.version}${r.prerelease ? ` (${t(lang, 'prereleaseTag')})` : ''}`,
-                    ]),
-                  ),
+                  ...Object.fromEntries(uniqueChannelReleases.map((r) => [r.version, formatReleaseLabel(r)])),
                 }}
               >
                 <SelectTrigger className="h-7 px-2 text-gaku-xs" data-testid="detail-version-select">
@@ -205,9 +255,13 @@ export function DetailModal({
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="" className="text-gaku-xs">{t(lang, 'latestInChannel')}</SelectItem>
-                  {channelReleases.map((r) => (
-                    <SelectItem key={r.version} value={r.version} className="text-gaku-xs">
-                      v{r.version}{r.prerelease ? ` (${t(lang, 'prereleaseTag')})` : ''}
+                  {uniqueChannelReleases.map((r) => (
+                    <SelectItem
+                      key={`${r.version}-${r.revision ?? ''}-${r.releaseTag ?? ''}`}
+                      value={r.version}
+                      className="text-gaku-xs"
+                    >
+                      {formatReleaseLabel(r)}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -259,52 +313,160 @@ export function DetailModal({
           {plan && (
             <div className="space-y-2.5 rounded-md border border-primary/40 bg-primary/5 p-3" data-testid="install-plan-panel">
               <div className="font-semibold">{t(lang, 'confirmPlanTitle')}</div>
-              {plan.blockReason && (
+              {(plan.blockReason || plan.requiresOverwrite || plan.fileOwnershipConflicts.length > 0) && (
                 <Alert
-                  variant={plan.originPin.requiresUserConfirmation || plan.requiresReplacement ? 'warning' : 'destructive'}
+                  variant={
+                    plan.originPin.requiresUserConfirmation || plan.requiresReplacement || plan.requiresOverwrite
+                      ? 'warning'
+                      : 'destructive'
+                  }
                   className="py-2"
+                  data-testid={
+                    plan.requiresOverwrite || (plan.requiresReplacement && plan.conflictingRepo === 'local-manual')
+                      ? 'confirm-overwrite-alert'
+                      : plan.requiresReplacement
+                        ? 'confirm-replace-alert'
+                        : !plan.allowed && plan.fileOwnershipConflicts.length > 0
+                          ? 'file-ownership-conflict-alert'
+                          : 'install-plan-block-alert'
+                  }
                 >
                   <RiAlertFill className="mt-0.5 size-4 shrink-0" />
-                  <AlertDescription className="text-gaku-xs">
-                    <div>{plan.blockReason}</div>
-                    {plan.requiresReplacement && (
-                      <div className="mt-2">
-                        <Button
-                          type="button"
-                          size="sm"
-                          onClick={() =>
-                            void marketStore.executeInstall(entry.id, {
-                              repoFullName: entry.repoFullName,
-                              version: pinnedVersion || undefined,
-                              channel,
-                              confirmReplace: true,
-                            })
-                          }
-                          data-testid="confirm-replace-install-btn"
-                        >
-                          {t(lang, 'replaceInstalledBtn')}
-                        </Button>
-                      </div>
-                    )}
-                    {!plan.requiresReplacement && plan.originPin.requiresUserConfirmation && (
-                      <div className="mt-2">
-                        <Button
-                          type="button"
-                          size="sm"
-                          onClick={() =>
-                            void marketStore.executeInstall(entry.id, {
-                              repoFullName: entry.repoFullName,
-                              version: pinnedVersion || undefined,
-                              channel,
-                              confirmOriginSwitch: true,
-                              feedId: plan.originPin.candidateFeedId,
-                            })
-                          }
-                          data-testid="confirm-origin-switch-btn"
-                        >
-                          {t(lang, 'switchOriginBtn')}
-                        </Button>
-                      </div>
+                  <AlertDescription className="space-y-2 text-gaku-xs">
+                    {plan.requiresOverwrite ? (
+                      <>
+                        <div>
+                          {tf(lang, 'confirmLocalOverwriteDesc', {
+                            pkg: entry.id,
+                            ver: plan.conflictingVersion ? `v${plan.conflictingVersion}` : '',
+                          })}
+                        </div>
+                        {(plan.unmanagedFiles?.length || plan.fileOwnershipConflicts.length) > 0 && (
+                          <ul className="list-disc space-y-0.5 pl-4 font-mono">
+                            {(plan.unmanagedFiles ?? plan.fileOwnershipConflicts).map((f) => (
+                              <li key={f}>{f}</li>
+                            ))}
+                          </ul>
+                        )}
+                        <div className="flex items-center gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            onClick={() =>
+                              void marketStore.executeInstall(entry.id, {
+                                repoFullName: entry.repoFullName,
+                                version: pinnedVersion || undefined,
+                                channel,
+                                confirmReplace: true,
+                                confirmOverwrite: true,
+                              })
+                            }
+                            data-testid="confirm-overwrite-install-btn"
+                          >
+                            {t(lang, 'confirmOverwriteBtn')}
+                          </Button>
+                          <Button type="button" variant="ghost" size="sm" onClick={() => marketStore.clearPlan()}>
+                            {t(lang, 'cancelStagedBtn')}
+                          </Button>
+                        </div>
+                      </>
+                    ) : plan.requiresReplacement && plan.conflictingRepo === 'local-manual' ? (
+                      <>
+                        <div>
+                          {tf(lang, 'confirmLocalOverwriteDesc', {
+                            pkg: plan.conflictingPackageId || entry.id,
+                            ver: plan.conflictingVersion ? `v${plan.conflictingVersion}` : '',
+                          })}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            onClick={() =>
+                              void marketStore.executeInstall(entry.id, {
+                                repoFullName: entry.repoFullName,
+                                version: pinnedVersion || undefined,
+                                channel,
+                                confirmReplace: true,
+                              })
+                            }
+                            data-testid="confirm-replace-install-btn"
+                          >
+                            {t(lang, 'confirmOverwriteBtn')}
+                          </Button>
+                          <Button type="button" variant="ghost" size="sm" onClick={() => marketStore.clearPlan()}>
+                            {t(lang, 'cancelStagedBtn')}
+                          </Button>
+                        </div>
+                      </>
+                    ) : plan.requiresReplacement ? (
+                      <>
+                        <div>
+                          {tf(lang, 'confirmCrossForkReplaceDesc', {
+                            pkg: plan.conflictingPackageId || entry.id,
+                            oldRepo: plan.conflictingRepo || t(lang, 'tierLocalManual'),
+                            oldVer: plan.conflictingVersion ? `v${plan.conflictingVersion}` : '',
+                            newRepo: entry.repoFullName || entry.primaryFeedId,
+                          })}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            onClick={() =>
+                              void marketStore.executeInstall(entry.id, {
+                                repoFullName: entry.repoFullName,
+                                version: pinnedVersion || undefined,
+                                channel,
+                                confirmReplace: true,
+                              })
+                            }
+                            data-testid="confirm-replace-install-btn"
+                          >
+                            {t(lang, 'replaceInstalledBtn')}
+                          </Button>
+                          <Button type="button" variant="ghost" size="sm" onClick={() => marketStore.clearPlan()}>
+                            {t(lang, 'cancelStagedBtn')}
+                          </Button>
+                        </div>
+                      </>
+                    ) : !plan.allowed && plan.fileOwnershipConflicts.length > 0 ? (
+                      <>
+                        <div className="font-semibold">{t(lang, 'fileOwnershipConflictTitle')}</div>
+                        <div>{t(lang, 'fileOwnershipConflictHint')}</div>
+                        <ul className="list-disc space-y-0.5 pl-4 font-mono">
+                          {plan.fileOwnershipConflicts.map((c) => (
+                            <li key={c}>{c}</li>
+                          ))}
+                        </ul>
+                      </>
+                    ) : (
+                      <>
+                        {plan.blockReason && <div>{plan.blockReason}</div>}
+                        {plan.originPin.requiresUserConfirmation && (
+                          <div className="flex items-center gap-2">
+                            <Button
+                              type="button"
+                              size="sm"
+                              onClick={() =>
+                                void marketStore.executeInstall(entry.id, {
+                                  repoFullName: entry.repoFullName,
+                                  version: pinnedVersion || undefined,
+                                  channel,
+                                  confirmOriginSwitch: true,
+                                  feedId: plan.originPin.candidateFeedId,
+                                })
+                              }
+                              data-testid="confirm-origin-switch-btn"
+                            >
+                              {t(lang, 'switchOriginBtn')}
+                            </Button>
+                            <Button type="button" variant="ghost" size="sm" onClick={() => marketStore.clearPlan()}>
+                              {t(lang, 'cancelStagedBtn')}
+                            </Button>
+                          </div>
+                        )}
+                      </>
                     )}
                   </AlertDescription>
                 </Alert>
@@ -317,7 +479,12 @@ export function DetailModal({
                         <RiCheckFill className="size-3.5 text-success" />
                         <span>
                           <span className="font-mono">
-                            {s.packageId} → v{s.targetVersion}
+                            {s.packageId} →{' '}
+                            {formatVersionWithRevision(s.targetVersion, s.targetRevision, {
+                              showZero: Boolean(
+                                s.targetRevision != null && receipt?.version === s.targetVersion,
+                              ),
+                            })}
                           </span>{' '}
                           (
                           {s.isDependency

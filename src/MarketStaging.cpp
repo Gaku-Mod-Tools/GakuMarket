@@ -86,6 +86,57 @@ bool SplitOwnedFilePath(
     return false;
 }
 
+std::optional<uint32_t> ParseOptionalRevision(const json& obj, const char* key = "revision") {
+    if (!obj.is_object() || !obj.contains(key)) return std::nullopt;
+    const auto& v = obj[key];
+    if (v.is_null()) return std::nullopt;
+    if (v.is_number_unsigned()) {
+        const uint64_t val = v.get<uint64_t>();
+        if (val <= 0xFFFFFFFFull) return static_cast<uint32_t>(val);
+        return std::nullopt;
+    }
+    if (v.is_number_integer()) {
+        const int64_t val = v.get<int64_t>();
+        if (val >= 0 && val <= static_cast<int64_t>(0xFFFFFFFFull)) {
+            return static_cast<uint32_t>(val);
+        }
+    }
+    return std::nullopt;
+}
+
+json OptionalRevisionToJson(const std::optional<uint32_t>& rev) {
+    return rev.has_value() ? json(*rev) : json(nullptr);
+}
+
+bool ContainsPathIgnoreCase(const std::vector<std::string>& paths, std::string_view target) {
+    for (const auto& p : paths) {
+        if (Utils::IEqualsAscii(p, target)) return true;
+    }
+    return false;
+}
+
+std::filesystem::path ResolveTargetDiskPath(
+    const HostBuildSnapshot& hostInfo,
+    const std::filesystem::path& localRoot,
+    std::string_view targetRoot,
+    std::string_view relativeTargetPath) {
+    const std::filesystem::path effLocal = !hostInfo.localRoot.empty()
+        ? std::filesystem::path(Utils::Utf8ToWide(hostInfo.localRoot))
+        : localRoot;
+    const std::filesystem::path effPlugins = !hostInfo.pluginsRoot.empty()
+        ? std::filesystem::path(Utils::Utf8ToWide(hostInfo.pluginsRoot))
+        : (effLocal / L"plugins");
+    const std::filesystem::path effGame = !hostInfo.gameRoot.empty()
+        ? std::filesystem::path(Utils::Utf8ToWide(hostInfo.gameRoot))
+        : effLocal.parent_path();
+
+    const std::filesystem::path relW(Utils::Utf8ToWide(relativeTargetPath));
+    if (targetRoot == "plugins") return effPlugins / relW;
+    if (targetRoot == "local-root") return effLocal / relW;
+    if (targetRoot == "game-root") return effGame / relW;
+    return effLocal / relW;
+}
+
 } // namespace
 
 std::vector<StagedOpSummary> ReadPendingQueue(const std::filesystem::path& localRoot) {
@@ -107,6 +158,7 @@ std::vector<StagedOpSummary> ReadPendingQueue(const std::filesystem::path& local
             s.kind = op.value("kind", "plugin");
             s.action = op.value("action", "update");
             s.targetVersion = op.value("targetVersion", "");
+            s.targetRevision = ParseOptionalRevision(op, "targetRevision");
             s.requiresCoreUpdater = op.value("requiresCoreUpdater", false);
             s.verifyOfficialSignature = op.value("verifyOfficialSignature", false);
             if (op.contains("files") && op["files"].is_array()) {
@@ -171,20 +223,28 @@ bool CancelStagedOperation(
     return Utils::WriteTextAtomic(pendingPath, doc.dump(2) + "\n", outError);
 }
 
-bool StagePackageInstallOrUpdate(
+bool PreparePackageInstallOrUpdate(
     Network::IHttpTransport& transport,
     const MarketConfig& config,
     const std::filesystem::path& localRoot,
     const std::filesystem::path& dataRoot,
+    const HostBuildSnapshot& hostInfo,
     const CatalogEntry& entry,
     const ProvenanceSource& source,
     const ReleaseAssetInfo& release,
     const std::optional<InstallReceipt>& existingReceipt,
+    const std::map<std::string, InstallReceipt>& allReceipts,
+    const std::vector<LocalPluginInfo>& localPlugins,
+    const std::map<std::string, std::string>& plannedOwnedFilesLower,
+    bool confirmReplace,
     bool isAutoStaged,
-    StagedOpSummary& outStaged,
+    PreparedStagedOp& outPrepared,
     std::string& outError) {
-    outStaged = {};
+    outPrepared = {};
     outError.clear();
+
+    const PluginManifest expectedManifest = Catalog::ResolveManifestForRelease(
+        entry, release, &transport, &config, dataRoot);
 
     const std::string txId = MakeTxId(entry.manifest.id);
     const auto stagingDir = localRoot / L"Staging";
@@ -214,8 +274,8 @@ bool StagePackageInstallOrUpdate(
 
     // 2. Determine whether Ed25519 signature verification is mandatory
     const bool requireEd25519 =
-        (entry.manifest.kind == "loader") ||
-        (source.tier == TrustTier::Official && entry.manifest.kind == "system-plugin");
+        (expectedManifest.kind == "loader") ||
+        (source.tier == TrustTier::Official && expectedManifest.kind == "system-plugin");
 
     std::string sumsText, sigBase64;
     Crypto::SignedSumsResult signedSums;
@@ -259,8 +319,8 @@ bool StagePackageInstallOrUpdate(
     if (!Zip::ExtractAndVerifyPackageZip(
             zipPath,
             payloadDir,
-            entry.manifest.kind,
-            entry.manifest.install.entryDll,
+            expectedManifest.kind,
+            expectedManifest.install.entryDll,
             extractedFiles,
             outError,
             Zip::ExtractLimits{},
@@ -292,17 +352,124 @@ bool StagePackageInstallOrUpdate(
         }
     }
 
-    // 5. Build InstallReceipt and write into Staging/payloads/<txId>/receipt.json
+    // 4b. Package-internal manifest consistency & host compatibility check
+    PluginManifest finalManifest = expectedManifest;
+    if (!embeddedManifestJson.empty()) {
+        PluginManifest parsedEmbedded;
+        std::string parseErr;
+        if (!Catalog::ParseManifestJsonText(embeddedManifestJson, parsedEmbedded, parseErr)) {
+            outError = "Invalid embedded gakuloader-plugin.json: " + parseErr;
+            cleanupOnFail();
+            return false;
+        }
+        if (parsedEmbedded.id != entry.manifest.id) {
+            outError = "Embedded manifest id mismatch (expected '" + entry.manifest.id +
+                "', got '" + parsedEmbedded.id + "')";
+            cleanupOnFail();
+            return false;
+        }
+        if (parsedEmbedded.kind != expectedManifest.kind) {
+            outError = "Embedded manifest kind mismatch (expected '" + expectedManifest.kind +
+                "', got '" + parsedEmbedded.kind + "')";
+            cleanupOnFail();
+            return false;
+        }
+        if (!Utils::IEqualsAscii(parsedEmbedded.install.entryDll, expectedManifest.install.entryDll)) {
+            outError = "Embedded manifest entryDll mismatch (expected '" + expectedManifest.install.entryDll +
+                "', got '" + parsedEmbedded.install.entryDll + "')";
+            cleanupOnFail();
+            return false;
+        }
+        finalManifest = std::move(parsedEmbedded);
+    }
+
+    if (!finalManifest.minLoaderVersion.empty() && !hostInfo.loaderVersion.empty()) {
+        if (!SemVer::Satisfies(hostInfo.loaderVersion, finalManifest.minLoaderVersion)) {
+            outError = finalManifest.id + " requires GakuLoader " + finalManifest.minLoaderVersion +
+                " (current: " + hostInfo.loaderVersion + ")";
+            cleanupOnFail();
+            return false;
+        }
+    }
+    const uint32_t reqAbi = finalManifest.abiVersion ? finalManifest.abiVersion : 1u;
+    if (hostInfo.pluginAbiVersion > 0 && reqAbi > hostInfo.pluginAbiVersion) {
+        outError = finalManifest.id + " requires plugin ABI v" + std::to_string(reqAbi) +
+            " (host ABI: v" + std::to_string(hostInfo.pluginAbiVersion) + ")";
+        cleanupOnFail();
+        return false;
+    }
+    if (finalManifest.version.empty()) {
+        finalManifest.version = release.version;
+    }
+    if (!finalManifest.revision.has_value() && release.revision.has_value()) {
+        finalManifest.revision = release.revision;
+    }
+
+    // 4c. Three full-file checks on extractedFiles (across plugins/libs/*, *.UI/*, etc.)
+    std::vector<std::string> unmanagedConflicts;
+    for (const auto& ef : extractedFiles) {
+        const std::string owned = ef.targetRoot + "/" + ef.relativeTargetPath;
+        const std::string ownedLower = Utils::ToLowerAscii(owned);
+
+        // (1) Must not conflict with ownedFiles of OTHER installed receipts
+        for (const auto& [otherId, otherRec] : allReceipts) {
+            if (otherId == entry.manifest.id) continue;
+            if (ContainsPathIgnoreCase(otherRec.ownedFiles, owned)) {
+                outError = "File ownership conflict: " + owned + " is already owned by installed package " + otherId;
+                cleanupOnFail();
+                return false;
+            }
+        }
+
+        // (2) Must not conflict with output files of OTHER steps in the same install plan
+        if (auto pit = plannedOwnedFilesLower.find(ownedLower);
+            pit != plannedOwnedFilesLower.end() && pit->second != entry.manifest.id) {
+            outError = "In-plan file conflict: " + owned + " is claimed by both " +
+                pit->second + " and " + entry.manifest.id;
+            cleanupOnFail();
+            return false;
+        }
+
+        // (3) If file already exists on disk and is NOT owned by this package's existing receipt,
+        // block unless confirmReplace == true.
+        const bool alreadyOwnedBySelf = existingReceipt.has_value() &&
+            ContainsPathIgnoreCase(existingReceipt->ownedFiles, owned);
+        if (!alreadyOwnedBySelf) {
+            const std::filesystem::path diskPath = ResolveTargetDiskPath(
+                hostInfo, localRoot, ef.targetRoot, ef.relativeTargetPath);
+            std::error_code ec;
+            if (std::filesystem::exists(diskPath, ec)) {
+                unmanagedConflicts.push_back(owned);
+            }
+        }
+    }
+    if (!unmanagedConflicts.empty() && !confirmReplace) {
+        std::string listStr;
+        for (size_t i = 0; i < unmanagedConflicts.size(); ++i) {
+            if (i > 0) listStr += ", ";
+            listStr += unmanagedConflicts[i];
+        }
+        outError = "Unmanaged file(s) already exist on disk and require confirmReplace: " + listStr;
+        cleanupOnFail();
+        return false;
+    }
+
+    // 5. Build InstallReceipt and write receipt.json + authoritative manifest.json into payloadDir
     InstallReceipt receipt;
     receipt.schema = "gakuloader-receipt/1";
     receipt.packageId = entry.manifest.id;
-    receipt.kind = entry.manifest.kind;
+    receipt.kind = finalManifest.kind;
     receipt.version = release.version;
+    receipt.revision = release.revision.has_value() ? release.revision : finalManifest.revision;
+    receipt.releaseTag = release.releaseTag;
+    receipt.assetName = release.assetName;
     receipt.originTier = source.tier;
     receipt.originFeedId = source.feedId;
     receipt.originUrl = source.sourceUrl;
     receipt.repoFullName = !source.repoFullName.empty() ? source.repoFullName : entry.repoFullName;
-    receipt.repositoryUrl = entry.manifest.repositoryUrl;
+    receipt.repositoryUrl = finalManifest.repositoryUrl.empty()
+        ? entry.manifest.repositoryUrl
+        : finalManifest.repositoryUrl;
     if (auto pit = config.packagePrefs.find(entry.manifest.id); pit != config.packagePrefs.end()) {
         receipt.channel = pit->second.channel;
         receipt.pinnedVersion = pit->second.pinnedVersion;
@@ -311,8 +478,8 @@ bool StagePackageInstallOrUpdate(
     }
     receipt.installedAtUtc = Utils::CurrentUtcIso8601();
     receipt.sha256 = actualZipSha;
-    receipt.entryDll = entry.manifest.install.entryDll;
-    receipt.auxiliaryDlls = entry.manifest.install.auxiliaryDlls;
+    receipt.entryDll = finalManifest.install.entryDll;
+    receipt.auxiliaryDlls = finalManifest.install.auxiliaryDlls;
     receipt.autoStaged = isAutoStaged;
     for (const auto& ef : extractedFiles) {
         receipt.ownedFiles.push_back(ef.targetRoot + "/" + ef.relativeTargetPath);
@@ -324,33 +491,19 @@ bool StagePackageInstallOrUpdate(
         return false;
     }
 
-    // 5b. Persist validated gakuloader-plugin.json manifest to PluginData/gaku.market/manifests/<plugin-id>.json
-    if (!dataRoot.empty()) {
-        PluginManifest manifestToSave = entry.manifest;
-        if (!embeddedManifestJson.empty()) {
-            PluginManifest parsedEmbedded;
-            std::string parseErr;
-            if (Catalog::ParseManifestJsonText(embeddedManifestJson, parsedEmbedded, parseErr) &&
-                parsedEmbedded.id == entry.manifest.id) {
-                manifestToSave = std::move(parsedEmbedded);
-            }
-        }
-        std::string manifestErr;
-        Catalog::SaveManifest(dataRoot, manifestToSave, manifestErr);
+    // Write authoritative manifest into payloadDir/manifest.json for atomic commit by Loader
+    // (NEVER directly overwrite PluginData/gaku.market/manifests/<id>.json during staging!)
+    const std::string manifestText = Catalog::SerializeManifestJsonText(finalManifest);
+    if (!Utils::WriteTextAtomic(payloadDir / L"manifest.json", manifestText, outError)) {
+        cleanupOnFail();
+        return false;
     }
 
-    // 6. Compute obsolete files to remove if updating from an existing receipt
+    // 6. Compute obsolete files to remove and old entryDll for INI cleanup if entryDll changed
     std::vector<std::pair<std::string, std::string>> removeOps;
     if (existingReceipt.has_value()) {
         for (const auto& oldOwned : existingReceipt->ownedFiles) {
-            bool stillOwned = false;
-            for (const auto& newOwned : receipt.ownedFiles) {
-                if (Utils::IEqualsAscii(oldOwned, newOwned)) {
-                    stillOwned = true;
-                    break;
-                }
-            }
-            if (!stillOwned) {
+            if (!ContainsPathIgnoreCase(receipt.ownedFiles, oldOwned)) {
                 std::string tRoot, tRel;
                 if (SplitOwnedFilePath(oldOwned, tRoot, tRel)) {
                     removeOps.emplace_back(tRoot, tRel);
@@ -359,14 +512,34 @@ bool StagePackageInstallOrUpdate(
         }
     }
 
+    std::string oldEntryDll;
+    if (existingReceipt.has_value() && !existingReceipt->entryDll.empty() &&
+        !Utils::IEqualsAscii(existingReceipt->entryDll, finalManifest.install.entryDll)) {
+        oldEntryDll = existingReceipt->entryDll;
+    } else if (!existingReceipt.has_value() && confirmReplace) {
+        for (const auto& lp : localPlugins) {
+            if (!lp.pluginId.empty() && lp.pluginId == entry.manifest.id &&
+                !lp.dllFilename.empty() &&
+                !Utils::IEqualsAscii(lp.dllFilename, finalManifest.install.entryDll)) {
+                oldEntryDll = lp.dllFilename;
+                const std::string oldOwned = "plugins/" + lp.dllFilename;
+                if (!ContainsPathIgnoreCase(receipt.ownedFiles, oldOwned)) {
+                    removeOps.emplace_back("plugins", lp.dllFilename);
+                }
+                break;
+            }
+        }
+    }
+
     // 7. Build gakuloader-staging/1 operation
-    const bool requiresCoreUpdater = (entry.manifest.kind == "loader");
+    const bool requiresCoreUpdater = (finalManifest.kind == "loader");
     json op;
     op["txId"] = txId;
     op["packageId"] = entry.manifest.id;
-    op["kind"] = entry.manifest.kind;
+    op["kind"] = finalManifest.kind;
     op["action"] = existingReceipt.has_value() ? "update" : "install";
     op["targetVersion"] = release.version;
+    op["targetRevision"] = OptionalRevisionToJson(receipt.revision);
     op["payloadDir"] = txId;
     op["requiresCoreUpdater"] = requiresCoreUpdater;
     op["verifyOfficialSignature"] = requireEd25519;
@@ -395,11 +568,18 @@ bool StagePackageInstallOrUpdate(
 
     op["receiptTargetRelPath"] = "PluginData/gaku.market/receipts/" + entry.manifest.id + ".json";
     op["receiptPayloadRelPath"] = "receipt.json";
+    op["manifestTargetRelPath"] = "PluginData/gaku.market/manifests/" + entry.manifest.id + ".json";
+    op["manifestPayloadRelPath"] = "manifest.json";
 
-    if (!existingReceipt.has_value() && entry.manifest.kind != "loader" &&
-        !entry.manifest.install.entryDll.empty()) {
+    if (!oldEntryDll.empty() && Utils::IsValidDllFilenameOnly(oldEntryDll)) {
+        op["iniPluginCleanup"] = json::array({oldEntryDll});
+    }
+
+    const bool isRunnablePlugin = (finalManifest.kind == "plugin" || finalManifest.kind == "system-plugin");
+    if (isRunnablePlugin && !finalManifest.install.entryDll.empty() &&
+        (!existingReceipt.has_value() || !oldEntryDll.empty())) {
         op["iniPluginEnable"] = {
-            {"dllFilename", entry.manifest.install.entryDll},
+            {"dllFilename", finalManifest.install.entryDll},
             {"enabled", true}
         };
     }
@@ -413,40 +593,113 @@ bool StagePackageInstallOrUpdate(
         };
     }
 
-    // Replace any existing queued operation for the same packageId
+    outPrepared.txId = txId;
+    outPrepared.payloadDir = payloadDir;
+    outPrepared.ownedFiles = receipt.ownedFiles;
+    outPrepared.opJsonDump = op.dump();
+    outPrepared.summary.txId = txId;
+    outPrepared.summary.packageId = entry.manifest.id;
+    outPrepared.summary.kind = finalManifest.kind;
+    outPrepared.summary.action = existingReceipt.has_value() ? "update" : "install";
+    outPrepared.summary.targetVersion = release.version;
+    outPrepared.summary.targetRevision = receipt.revision;
+    outPrepared.summary.requiresCoreUpdater = requiresCoreUpdater;
+    outPrepared.summary.verifyOfficialSignature = requireEd25519;
+    outPrepared.summary.fileCount = extractedFiles.size();
+    return true;
+}
+
+void CleanupPreparedStagedOps(const std::vector<PreparedStagedOp>& ops) {
+    std::error_code ec;
+    for (const auto& op : ops) {
+        if (!op.payloadDir.empty()) {
+            std::filesystem::remove_all(op.payloadDir, ec);
+        }
+    }
+}
+
+bool CommitPreparedStagedOps(
+    const std::filesystem::path& localRoot,
+    const std::vector<PreparedStagedOp>& ops,
+    std::string& outError) {
+    outError.clear();
+    if (ops.empty()) return true;
+
+    const auto stagingDir = localRoot / L"Staging";
     const auto pendingPath = stagingDir / L"pending-updates.json";
     json doc = LoadOrInitPendingDoc(pendingPath);
+
     json newOps = json::array();
     for (const auto& existingOp : doc["operations"]) {
-        if (existingOp.is_object() && existingOp.value("packageId", "") == entry.manifest.id) {
-            const std::string oldPayload = existingOp.value("payloadDir", "");
-            if (!oldPayload.empty() && oldPayload != txId) {
-                std::string pErr;
-                if (Utils::ValidateSafeRelativePath(oldPayload, pErr)) {
-                    std::error_code ec;
-                    std::filesystem::remove_all(stagingDir / L"payloads" / Utils::Utf8ToWide(oldPayload), ec);
+        if (!existingOp.is_object()) continue;
+        const std::string existingPkg = existingOp.value("packageId", "");
+        bool replaced = false;
+        for (const auto& prep : ops) {
+            if (prep.summary.packageId == existingPkg) {
+                const std::string oldPayload = existingOp.value("payloadDir", "");
+                if (!oldPayload.empty() && oldPayload != prep.txId) {
+                    std::string pErr;
+                    if (Utils::ValidateSafeRelativePath(oldPayload, pErr)) {
+                        std::error_code ec;
+                        std::filesystem::remove_all(stagingDir / L"payloads" / Utils::Utf8ToWide(oldPayload), ec);
+                    }
                 }
+                replaced = true;
+                break;
             }
-            continue;
         }
-        newOps.push_back(existingOp);
+        if (!replaced) {
+            newOps.push_back(existingOp);
+        }
     }
-    newOps.push_back(std::move(op));
+
+    for (const auto& prep : ops) {
+        try {
+            newOps.push_back(json::parse(prep.opJsonDump));
+        } catch (const std::exception& e) {
+            outError = std::string("Invalid prepared op JSON: ") + e.what();
+            return false;
+        }
+    }
     doc["operations"] = std::move(newOps);
 
-    if (!Utils::WriteTextAtomic(pendingPath, doc.dump(2) + "\n", outError)) {
-        cleanupOnFail();
+    return Utils::WriteTextAtomic(pendingPath, doc.dump(2) + "\n", outError);
+}
+
+bool StagePackageInstallOrUpdate(
+    Network::IHttpTransport& transport,
+    const MarketConfig& config,
+    const std::filesystem::path& localRoot,
+    const std::filesystem::path& dataRoot,
+    const CatalogEntry& entry,
+    const ProvenanceSource& source,
+    const ReleaseAssetInfo& release,
+    const std::optional<InstallReceipt>& existingReceipt,
+    bool isAutoStaged,
+    StagedOpSummary& outStaged,
+    std::string& outError,
+    const HostBuildSnapshot& hostInfo,
+    const std::map<std::string, InstallReceipt>& allReceipts,
+    const std::vector<LocalPluginInfo>& localPlugins,
+    bool confirmReplace) {
+    outStaged = {};
+    outError.clear();
+
+    PreparedStagedOp prep;
+    if (!PreparePackageInstallOrUpdate(
+            transport, config, localRoot, dataRoot, hostInfo,
+            entry, source, release, existingReceipt, allReceipts, localPlugins,
+            {}, confirmReplace, isAutoStaged, prep, outError)) {
         return false;
     }
 
-    outStaged.txId = txId;
-    outStaged.packageId = entry.manifest.id;
-    outStaged.kind = entry.manifest.kind;
-    outStaged.action = existingReceipt.has_value() ? "update" : "install";
-    outStaged.targetVersion = release.version;
-    outStaged.requiresCoreUpdater = requiresCoreUpdater;
-    outStaged.verifyOfficialSignature = requireEd25519;
-    outStaged.fileCount = extractedFiles.size();
+    std::vector<PreparedStagedOp> batch;
+    batch.push_back(std::move(prep));
+    if (!CommitPreparedStagedOps(localRoot, batch, outError)) {
+        CleanupPreparedStagedOps(batch);
+        return false;
+    }
+    outStaged = batch.front().summary;
     return true;
 }
 
@@ -456,7 +709,12 @@ bool StagePackageUninstall(
     const std::optional<InstallReceipt>& receipt,
     const std::string& fallbackEntryDll,
     StagedOpSummary& outStaged,
-    std::string& outError) {
+    std::string& outError,
+    const std::filesystem::path& dataRoot,
+    const std::map<std::string, InstallReceipt>& allReceipts,
+    const std::vector<CatalogEntry>& catalog,
+    const std::vector<LocalPluginInfo>& localPlugins,
+    bool force) {
     outStaged = {};
     outError.clear();
 
@@ -464,6 +722,56 @@ bool StagePackageUninstall(
         outError = "Cannot uninstall GakuLoader core";
         return false;
     }
+
+    // Reverse dependency check (unless force == true)
+    if (!force) {
+        std::vector<std::string> installedOtherIds;
+        for (const auto& [otherId, _] : allReceipts) {
+            if (otherId != packageId && otherId != "gakuloader.core") {
+                installedOtherIds.push_back(otherId);
+            }
+        }
+        for (const auto& lp : localPlugins) {
+            if (!lp.pluginId.empty() && lp.pluginId != packageId && lp.pluginId != "gakuloader.core" &&
+                allReceipts.find(lp.pluginId) == allReceipts.end()) {
+                if (std::find(installedOtherIds.begin(), installedOtherIds.end(), lp.pluginId) == installedOtherIds.end()) {
+                    installedOtherIds.push_back(lp.pluginId);
+                }
+            }
+        }
+
+        std::vector<std::string> dependents;
+        for (const auto& otherId : installedOtherIds) {
+            std::optional<InstallReceipt> otherRec;
+            if (auto rit = allReceipts.find(otherId); rit != allReceipts.end()) {
+                otherRec = rit->second;
+            }
+            const auto otherMan = Catalog::LoadAuthoritativeInstalledManifest(
+                dataRoot, otherId, otherRec, catalog);
+            if (!otherMan.has_value()) continue;
+            for (const auto& dep : otherMan->dependencies) {
+                if (dep.id == packageId && dep.kind == "required") {
+                    dependents.push_back(otherId);
+                    break;
+                }
+            }
+        }
+        if (!dependents.empty()) {
+            std::string depList;
+            for (size_t i = 0; i < dependents.size(); ++i) {
+                if (i > 0) depList += ", ";
+                depList += dependents[i];
+            }
+            outError = "Cannot uninstall " + packageId + ": required by installed package(s): " + depList;
+            return false;
+        }
+    }
+
+    const auto authManifest = Catalog::LoadAuthoritativeInstalledManifest(
+        dataRoot, packageId, receipt, catalog);
+    std::string pkgKind = (receipt.has_value() && !receipt->kind.empty())
+        ? receipt->kind
+        : (authManifest.has_value() ? authManifest->kind : std::string("plugin"));
 
     const std::string txId = MakeTxId(packageId);
     const auto stagingDir = localRoot / L"Staging";
@@ -487,6 +795,23 @@ bool StagePackageUninstall(
             {"relativeTargetPath", fallbackEntryDll}
         });
     }
+    if (remArr.empty() && authManifest.has_value()) {
+        if (!authManifest->install.entryDll.empty() &&
+            Utils::IsValidDllFilenameOnly(authManifest->install.entryDll)) {
+            remArr.push_back({
+                {"targetRoot", "plugins"},
+                {"relativeTargetPath", authManifest->install.entryDll}
+            });
+        }
+        for (const auto& aux : authManifest->install.auxiliaryDlls) {
+            if (!aux.empty()) {
+                remArr.push_back({
+                    {"targetRoot", "plugins"},
+                    {"relativeTargetPath", aux}
+                });
+            }
+        }
+    }
     if (remArr.empty()) {
         outError = "No owned files known to uninstall for " + packageId;
         return false;
@@ -495,9 +820,11 @@ bool StagePackageUninstall(
     json op;
     op["txId"] = txId;
     op["packageId"] = packageId;
-    op["kind"] = receipt.has_value() ? receipt->kind : "plugin";
+    op["kind"] = pkgKind;
     op["action"] = "uninstall";
     op["targetVersion"] = receipt.has_value() ? receipt->version : "";
+    op["targetRevision"] = OptionalRevisionToJson(
+        receipt.has_value() ? receipt->revision : std::optional<uint32_t>{});
     op["payloadDir"] = "";
     op["requiresCoreUpdater"] = false;
     op["verifyOfficialSignature"] = false;
@@ -505,11 +832,13 @@ bool StagePackageUninstall(
     op["removeFiles"] = std::move(remArr);
     op["receiptTargetRelPath"] = "PluginData/gaku.market/receipts/" + packageId + ".json";
     op["receiptPayloadRelPath"] = "";
+    op["manifestTargetRelPath"] = "PluginData/gaku.market/manifests/" + packageId + ".json";
+    op["manifestPayloadRelPath"] = "";
 
     const std::string dllName = receipt.has_value() && !receipt->entryDll.empty()
         ? receipt->entryDll
         : fallbackEntryDll;
-    if (Utils::IsValidDllFilenameOnly(dllName)) {
+    if ((pkgKind == "plugin" || pkgKind == "system-plugin") && Utils::IsValidDllFilenameOnly(dllName)) {
         op["iniPluginEnable"] = {
             {"dllFilename", dllName},
             {"enabled", false}
@@ -531,9 +860,10 @@ bool StagePackageUninstall(
 
     outStaged.txId = txId;
     outStaged.packageId = packageId;
-    outStaged.kind = receipt.has_value() ? receipt->kind : "plugin";
+    outStaged.kind = pkgKind;
     outStaged.action = "uninstall";
     outStaged.targetVersion = receipt.has_value() ? receipt->version : "";
+    outStaged.targetRevision = receipt.has_value() ? receipt->revision : std::optional<uint32_t>{};
     return true;
 }
 
@@ -560,29 +890,49 @@ AutoStageResult RunAutoStageOfficial(
 
         auto prefIt = config.packagePrefs.find(entry.manifest.id);
         if (prefIt != config.packagePrefs.end() && prefIt->second.autoStageOptOut) continue;
+        if (entry.allSources.empty()) continue;
+
+        const ProvenanceSource& candSrc = entry.allSources.front();
+        const std::string candRepo = !candSrc.repoFullName.empty() ? candSrc.repoFullName : entry.repoFullName;
 
         std::string currentVer;
+        std::optional<uint32_t> currentRev;
         std::optional<InstallReceipt> existingReceipt;
+        bool confirmCoreSeedTakeover = false;
+
         if (entry.manifest.id == "gakuloader.core") {
             currentVer = hostInfo.loaderVersion;
-            InstallReceipt synth;
-            synth.packageId = "gakuloader.core";
-            synth.kind = "loader";
-            synth.version = hostInfo.loaderVersion;
-            synth.originTier = TrustTier::Official;
-            synth.originFeedId = "official";
-            existingReceipt = synth;
+            if (auto rit = receipts.find("gakuloader.core"); rit != receipts.end()) {
+                existingReceipt = rit->second;
+                if (rit->second.version == hostInfo.loaderVersion) {
+                    currentRev = rit->second.revision;
+                } else {
+                    existingReceipt->version = hostInfo.loaderVersion;
+                }
+            } else {
+                InstallReceipt synth;
+                synth.packageId = "gakuloader.core";
+                synth.kind = "loader";
+                synth.version = hostInfo.loaderVersion;
+                synth.originTier = TrustTier::Official;
+                synth.originFeedId = "official";
+                synth.originUrl = Catalog::kOfficialFeedUrl;
+                synth.repoFullName = "Gaku-Mod-Tools/GakuLoader";
+                existingReceipt = synth;
+                confirmCoreSeedTakeover = true;
+            }
         } else if (auto rit = receipts.find(entry.manifest.id); rit != receipts.end()) {
             existingReceipt = rit->second;
             currentVer = rit->second.version;
+            currentRev = rit->second.revision;
             if (rit->second.originTier != TrustTier::Official) continue; // Origin Pinning!
-            if (!rit->second.repoFullName.empty() && !entry.repoFullName.empty() &&
-                !Utils::IEqualsAscii(rit->second.repoFullName, entry.repoFullName)) {
-                continue; // Never cross-repo auto-update!
-            }
         } else {
             continue; // Not installed; auto-stage only updates installed official/system packages
         }
+
+        const OriginPinStatus pin = Catalog::CheckOriginPinning(
+            existingReceipt, candSrc.tier, candSrc.feedId, candSrc.sourceUrl, candRepo);
+        if (!pin.originMatches) continue; // Never cross-repo or unknown-origin auto-update!
 
         const ReleaseChannel chan = (prefIt != config.packagePrefs.end())
             ? prefIt->second.channel
@@ -596,32 +946,38 @@ AutoStageResult RunAutoStageOfficial(
 
         const auto curSem = SemVer::Parse(currentVer);
         const auto candSem = SemVer::Parse(bestRel->version);
-        if (!curSem.valid || !candSem.valid || SemVer::Compare(candSem, curSem) <= 0) {
+        if (!curSem.valid || !candSem.valid) continue;
+        if (Catalog::ComparePackageReleaseVersion(
+                currentVer, currentRev, bestRel->version, bestRel->revision) >= 0) {
             continue;
         }
 
         bool alreadyStaged = false;
         for (const auto& p : pending) {
-            if (p.packageId == entry.manifest.id && p.targetVersion == bestRel->version) {
+            if (p.packageId == entry.manifest.id &&
+                p.targetVersion == bestRel->version &&
+                p.targetRevision == bestRel->revision) {
                 alreadyStaged = true;
                 break;
             }
         }
         if (alreadyStaged) continue;
 
-        if (entry.allSources.empty()) continue;
         StagedOpSummary staged;
         std::string stageErr;
         if (StagePackageInstallOrUpdate(
                 transport, config, localRoot, dataRoot,
-                entry, entry.allSources.front(), *bestRel,
-                existingReceipt, true, staged, stageErr)) {
+                entry, candSrc, *bestRel,
+                existingReceipt, true, staged, stageErr,
+                hostInfo, receipts, {}, confirmCoreSeedTakeover)) {
             res.newlyStaged.push_back(staged);
             AutoStageHistoryEntry hist;
             hist.txId = staged.txId;
             hist.packageId = entry.manifest.id;
             hist.fromVersion = currentVer;
             hist.toVersion = bestRel->version;
+            hist.fromRevision = currentRev;
+            hist.toRevision = bestRel->revision;
             hist.timestampUtc = Utils::CurrentUtcIso8601();
             hist.status = "staged";
             hist.detail = "Magpie auto-stage";
@@ -633,6 +989,8 @@ AutoStageResult RunAutoStageOfficial(
             hist.packageId = entry.manifest.id;
             hist.fromVersion = currentVer;
             hist.toVersion = bestRel->version;
+            hist.fromRevision = currentRev;
+            hist.toRevision = bestRel->revision;
             hist.timestampUtc = Utils::CurrentUtcIso8601();
             hist.status = "failed";
             hist.detail = stageErr;

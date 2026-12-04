@@ -21,6 +21,7 @@
 #include <shellapi.h>
 
 #include <cstdio>
+#include <cstddef>
 #include <cstring>
 #include <filesystem>
 #include <memory>
@@ -264,6 +265,10 @@ GakuStatus Activate(const GakuHostApi* host, void** pluginState) {
                 item.hasWebPanel = (ent.flags & GAKU_PLUGIN_FILE_FLAG_HAS_WEB_PANEL) != 0;
                 item.hasImGuiPanel = (ent.flags & GAKU_PLUGIN_FILE_FLAG_HAS_IMGUI_PANEL) != 0;
                 item.statusReason = ent.statusReason;
+                if (ent.structSize >= offsetof(GakuPluginFileEntryV1, revision) + sizeof(uint32_t) &&
+                    ent.hasRevision != 0u) {
+                    item.revision = ent.revision;
+                }
                 out.push_back(std::move(item));
             }
         }
@@ -405,7 +410,7 @@ extern "C" GAKU_PLUGIN_EXPORT GakuStatus GakuPlugin_QueryMetadata(
     uint32_t requestedAbi, uint32_t outputSize, GakuPluginMetadataV1* output) {
     if (requestedAbi != GAKU_METADATA_ABI_VERSION) return GAKU_E_VERSION;
     if (!output) return GAKU_E_INVALID_ARGUMENT;
-    if (outputSize < sizeof(GakuPluginMetadataV1)) return GAKU_E_SIZE;
+    if (outputSize < GAKU_METADATA_V1_BASE_SIZE) return GAKU_E_SIZE;
 
     static const GakuPluginLocalizedTextV1 kLocalizedSummaries[] = {
         {"en", "Official GakuLoader plugin marketplace and atomic self-update manager."},
@@ -414,9 +419,13 @@ extern "C" GAKU_PLUGIN_EXPORT GakuStatus GakuPlugin_QueryMetadata(
         {"ja", "GakuLoader 公式プラグインマーケットおよびアトミック自動更新管理プラグイン。"},
     };
 
+    const uint32_t copySize = (outputSize >= sizeof(GakuPluginMetadataV1))
+        ? static_cast<uint32_t>(sizeof(GakuPluginMetadataV1))
+        : GAKU_METADATA_V1_BASE_SIZE;
+
     const GakuPluginMetadataV1 metadata{
         GAKU_METADATA_ABI_VERSION,
-        sizeof(GakuPluginMetadataV1),
+        copySize,
         "crested-ezios",
         0u,
         0u,
@@ -438,7 +447,9 @@ extern "C" GAKU_PLUGIN_EXPORT GakuStatus GakuPlugin_QueryMetadata(
         0u,
         0u,
         nullptr,
+        0u,
+        0u,
     };
-    *output = metadata;
+    std::memcpy(output, &metadata, copySize);
     return GAKU_OK;
 }

@@ -600,7 +600,7 @@ bool MapArchivePathToTarget(
         return false;
     }
 
-    if (packageKind == "plugin" || packageKind == "system-plugin") {
+    if (packageKind == "plugin" || packageKind == "system-plugin" || packageKind == "component") {
         std::string pluginRel = norm;
         if (Utils::StartsWithAsciiIgnoreCase(pluginRel, "GakuLoader/plugins/")) {
             pluginRel = pluginRel.substr(std::string_view("GakuLoader/plugins/").size());

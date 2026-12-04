@@ -32,7 +32,35 @@ bool ParseManifestJsonText(
     std::string& outError);
 std::string SerializeManifestJsonText(const PluginManifest& manifest);
 bool SaveManifest(const std::filesystem::path& dataRoot, const PluginManifest& manifest, std::string& outError);
-void SyncCatalogManifests(const std::filesystem::path& dataRoot, const std::vector<CatalogEntry>& entries);
+
+// Compares two releases of the SAME distribution identity (same packageId & repo).
+// Returns <0 if cur < cand (update available), 0 if equal or revision incomparable, >0 if cur > cand.
+int ComparePackageReleaseVersion(
+    std::string_view curVer,
+    std::optional<uint32_t> curRev,
+    std::string_view candVer,
+    std::optional<uint32_t> candRev);
+
+// Resolves effective manifest for a specific release:
+// 1. Embedded release.releaseManifest
+// 2. Fetch & cache raw.githubusercontent.com/<repo>/<releaseTag>/gakuloader-plugin.json
+//    under feeds-cache/release-manifests/
+// 3. Fallback to entry.manifest
+PluginManifest ResolveManifestForRelease(
+    const CatalogEntry& entry,
+    const ReleaseAssetInfo& release,
+    Network::IHttpTransport* transport = nullptr,
+    const MarketConfig* config = nullptr,
+    const std::filesystem::path& dataRoot = {});
+
+// Loads authoritative manifest for an installed package:
+// 1. PluginData/gaku.market/manifests/<packageId>.json
+// 2. Fallback to matching CatalogEntry in catalog
+std::optional<PluginManifest> LoadAuthoritativeInstalledManifest(
+    const std::filesystem::path& dataRoot,
+    const std::string& packageId,
+    const std::optional<InstallReceipt>& receipt,
+    const std::vector<CatalogEntry>& catalog);
 
 // Parses feed JSON (official.json, curated.json, custom-feed, or dist/tagged.json).
 // IMPORTANT: authoritativeTier is ALWAYS enforced; remote JSON cannot self-elevate trust tier.
@@ -94,7 +122,9 @@ InstallPlan ResolveInstallPlan(
     bool confirmOriginSwitch = false,
     const std::string& overrideFeedId = "",
     const std::string& targetRepoFullName = "",
-    bool confirmReplace = false);
+    bool confirmReplace = false,
+    Network::IHttpTransport* transport = nullptr,
+    const std::filesystem::path& dataRoot = {});
 
 // Checks whether a snapshot ISO-8601 UTC timestamp is older than maxAgeHours (or missing/invalid).
 bool IsSnapshotStale(const std::string& generatedAtUtc, uint32_t maxAgeHours, uint64_t nowEpochSec = 0);

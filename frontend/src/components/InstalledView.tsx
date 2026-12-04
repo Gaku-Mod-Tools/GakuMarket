@@ -6,9 +6,17 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Switch } from '@/components/ui/switch'
-import { t, tf } from '@/i18n'
-import { findCatalogMatchForLocal } from '@/lib/catalogUtils'
-import type { MarketSnapshot, UiLanguage } from '@/protocol'
+import { pickLocalizedText, t, tf } from '@/i18n'
+import {
+  compareSemVer,
+  findCatalogMatchForLocal,
+  findCatalogMatchForReceipt,
+  formatVersionWithRevision,
+  hasPackageUpdate,
+  matchesInstalledReceipt,
+  selectCandidateRelease,
+} from '@/lib/catalogUtils'
+import type { CatalogEntry, InstallReceipt, MarketSnapshot, UiLanguage } from '@/protocol'
 import { marketStore } from '@/store'
 import { ChannelReviewBadges } from './TrustBadge'
 
@@ -25,13 +33,255 @@ function formatAutoStageStatus(lang: UiLanguage, status: string): string {
   return status
 }
 
+interface InstalledPackageItem {
+  key: string
+  targetId: string
+  displayName: string
+  dllFilename: string
+  installedVer: string
+  installedRev?: number | null
+  subVersion: string
+  isComponent: boolean
+  canUninstall: boolean
+  rec?: InstallReceipt
+  matchedEntry?: CatalogEntry
+}
+
+function buildInstalledSections(snapshot: MarketSnapshot, lang: UiLanguage): {
+  runtimePlugins: InstalledPackageItem[]
+  companionComponents: InstalledPackageItem[]
+} {
+  const runtimePlugins: InstalledPackageItem[] = []
+  const companionComponents: InstalledPackageItem[] = []
+  const coveredReceiptIds = new Set<string>()
+  const coveredDlls = new Set<string>()
+
+  for (const lp of snapshot.localPlugins) {
+    const rec = lp.receipt ?? (lp.pluginId ? snapshot.receipts[lp.pluginId] : undefined)
+    if (rec?.packageId) coveredReceiptIds.add(rec.packageId)
+    if (lp.pluginId) coveredReceiptIds.add(lp.pluginId)
+    if (lp.dllFilename) coveredDlls.add(lp.dllFilename.toLowerCase())
+
+    const matchedEntry = findCatalogMatchForLocal(lp, snapshot.catalog, rec)
+    const isComponent = rec?.kind === 'component' || matchedEntry?.kind === 'component'
+    const targetId = lp.pluginId || lp.dllFilename
+    const installedVer = lp.version || rec?.version || ''
+    const installedRev =
+      lp.revision !== undefined && lp.revision !== null
+        ? lp.revision
+        : rec && (!lp.version || lp.version === rec.version)
+          ? rec.revision
+          : undefined
+    const item: InstalledPackageItem = {
+      key: lp.dllFilename || targetId,
+      targetId,
+      displayName: lp.name || (matchedEntry ? pickLocalizedText(matchedEntry.name, matchedEntry.localizedNames, lang) : lp.dllFilename),
+      dllFilename: lp.dllFilename,
+      installedVer,
+      installedRev,
+      subVersion: lp.subVersion,
+      isComponent,
+      canUninstall: lp.pluginId !== 'gakuloader.core' && !lp.isAuxiliary,
+      rec,
+      matchedEntry,
+    }
+    if (isComponent) {
+      companionComponents.push(item)
+    } else {
+      runtimePlugins.push(item)
+    }
+  }
+
+  for (const rec of Object.values(snapshot.receipts)) {
+    if (!rec.packageId || rec.packageId === 'gakuloader.core') continue
+    if (coveredReceiptIds.has(rec.packageId)) continue
+    if (rec.entryDll && coveredDlls.has(rec.entryDll.toLowerCase())) continue
+
+    const matchedEntry = findCatalogMatchForReceipt(rec, snapshot.catalog)
+    const isComponent = rec.kind === 'component' || matchedEntry?.kind === 'component'
+    const displayName = matchedEntry
+      ? pickLocalizedText(matchedEntry.name, matchedEntry.localizedNames, lang)
+      : rec.packageId
+    companionComponents.push({
+      key: `receipt:${rec.packageId}`,
+      targetId: rec.packageId,
+      displayName,
+      dllFilename: rec.entryDll || '',
+      installedVer: rec.version,
+      installedRev: rec.revision,
+      subVersion: '',
+      isComponent,
+      canUninstall: true,
+      rec,
+      matchedEntry,
+    })
+  }
+
+  return { runtimePlugins, companionComponents }
+}
+
 export function InstalledView({ snapshot }: { snapshot: MarketSnapshot }) {
   const lang = snapshot.settings.language
   const loaderEntry = snapshot.catalog.find((c) => c.id === 'gakuloader.core')
-  const latestLoaderVer = loaderEntry?.releases[0]?.version
-  const loaderHasUpdate = Boolean(latestLoaderVer && latestLoaderVer !== snapshot.host.loaderVersion)
+  const loaderReceipt = snapshot.receipts['gakuloader.core']
+  const loaderPref = snapshot.packagePrefs['gakuloader.core']
+  const loaderChannel = loaderPref?.channel ?? snapshot.settings.defaultChannel
+  const loaderCandidate = loaderEntry
+    ? selectCandidateRelease(loaderEntry, loaderChannel, loaderPref?.pinnedVersion)
+    : undefined
+  const loaderSameOrigin = loaderEntry ? !loaderReceipt || matchesInstalledReceipt(loaderEntry, loaderReceipt) : true
+  const loaderCurRev =
+    loaderReceipt && loaderReceipt.version === snapshot.host.loaderVersion ? loaderReceipt.revision : undefined
+  const loaderHasUpdate = Boolean(
+    loaderEntry &&
+      loaderCandidate &&
+      hasPackageUpdate({
+        sameOrigin: loaderSameOrigin,
+        currentVersion: snapshot.host.loaderVersion,
+        currentRevision: loaderCurRev,
+        candidateVersion: loaderCandidate.version,
+        candidateRevision: loaderCandidate.revision,
+      }),
+  )
+  const loaderSameSemVerBump = Boolean(
+    loaderHasUpdate && loaderCandidate && compareSemVer(snapshot.host.loaderVersion, loaderCandidate.version) === 0,
+  )
+
+  const { runtimePlugins, companionComponents } = buildInstalledSections(snapshot, lang)
 
   const [pendingUninstall, setPendingUninstall] = React.useState<PendingUninstallTarget | null>(null)
+
+  const renderInstalledRow = (item: InstalledPackageItem, rowTestId?: string) => {
+    const { targetId, displayName, dllFilename, installedVer, installedRev, subVersion, isComponent, canUninstall, rec, matchedEntry } = item
+    const pref = targetId ? snapshot.packagePrefs[targetId] : undefined
+    const channel = pref?.channel ?? snapshot.settings.defaultChannel
+    const candidateRel = matchedEntry ? selectCandidateRelease(matchedEntry, channel, pref?.pinnedVersion) : undefined
+    const sameOrigin = Boolean(
+      matchedEntry && (matchedEntry.id === 'gakuloader.core' || matchesInstalledReceipt(matchedEntry, rec)),
+    )
+    const hasUpdate = Boolean(
+      matchedEntry &&
+        candidateRel &&
+        hasPackageUpdate({
+          sameOrigin,
+          currentVersion: installedVer,
+          currentRevision: installedRev,
+          candidateVersion: candidateRel.version,
+          candidateRevision: candidateRel.revision,
+        }),
+    )
+    const isSameSemVerBump = Boolean(
+      hasUpdate && candidateRel && installedVer && compareSemVer(installedVer, candidateRel.version) === 0,
+    )
+    const staged = snapshot.stagedOperations.some((s) => s.packageId === targetId)
+    const versionText = installedVer
+      ? formatVersionWithRevision(installedVer, installedRev, { showZero: isSameSemVerBump })
+      : 'v?'
+    const updateBadgeLabel =
+      isSameSemVerBump && candidateRel
+        ? `${t(lang, 'updateAvailableBadge')}: ${formatVersionWithRevision(candidateRel.version, candidateRel.revision, { showZero: true })}`
+        : t(lang, 'updateAvailableBadge')
+
+    return (
+      <div
+        key={item.key}
+        className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5"
+        data-testid={rowTestId}
+      >
+        <div className="min-w-0 flex-1 space-y-0.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-semibold">{displayName}</span>
+            {isComponent && (
+              <Badge variant="secondary" data-testid={`installed-component-badge-${targetId}`}>
+                {t(lang, 'componentBadge')}
+              </Badge>
+            )}
+            {matchedEntry ? (
+              <ChannelReviewBadges
+                channel={matchedEntry.distributionChannel}
+                reviewStatus={matchedEntry.reviewStatus}
+                entry={matchedEntry}
+                snapshot={snapshot}
+                lang={lang}
+                testIdSuffix={`installed-${targetId}`}
+              />
+            ) : (
+              <ChannelReviewBadges
+                channel={rec?.originTier === 'official' ? 'community' : 'author'}
+                reviewStatus={
+                  rec?.originTier === 'official' || rec?.originTier === 'curated' ? 'reviewed' : 'unreviewed'
+                }
+                lang={lang}
+                testIdSuffix={`installed-${targetId}`}
+              />
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 text-gaku-xs text-muted-foreground">
+            <span className="font-mono tabular-nums">
+              {versionText}
+              {subVersion ? ` (${subVersion})` : ''}
+              {dllFilename ? ` · ${dllFilename}` : ''}
+            </span>
+            {staged ? (
+              <Badge variant="default" data-testid={`installed-staged-badge-${targetId}`}>
+                {t(lang, 'stagedBadge')}
+              </Badge>
+            ) : hasUpdate ? (
+              <Badge variant="outline" data-testid={`installed-update-badge-${targetId}`}>
+                {updateBadgeLabel}
+              </Badge>
+            ) : null}
+          </div>
+          {rec && (
+            <div className="text-gaku-micro text-muted-foreground">
+              {t(lang, 'originLabel')}:{' '}
+              <span className="font-mono">{rec.repoFullName || rec.originFeedId}</span> ·{' '}
+              {tf(lang, 'ownedFileCount', { count: rec.ownedFiles.length })}
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          {hasUpdate && matchedEntry && (
+            <Button
+              type="button"
+              size="sm"
+              disabled={snapshot.busy.active}
+              onClick={() =>
+                void marketStore.executeInstall(matchedEntry.id, {
+                  repoFullName: matchedEntry.repoFullName,
+                  channel,
+                  version: pref?.pinnedVersion || undefined,
+                })
+              }
+              data-testid={`installed-update-btn-${targetId}`}
+            >
+              <RiDownload2Fill className="size-3.5" />
+              {t(lang, 'updateBtn')}
+            </Button>
+          )}
+          {canUninstall && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() =>
+                setPendingUninstall({
+                  packageId: targetId,
+                  dllFilename,
+                  displayName,
+                })
+              }
+              data-testid={`uninstall-btn-${targetId}`}
+            >
+              <RiDeleteBinLine className="size-3.5" />
+              {t(lang, 'uninstallBtn')}
+            </Button>
+          )}
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="space-y-4">
@@ -41,12 +291,19 @@ export function InstalledView({ snapshot }: { snapshot: MarketSnapshot }) {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <CardTitle className="text-gaku-md">
               {t(lang, 'loaderCoreCardTitle')}
-              <span className="font-mono tabular-nums">v{snapshot.host.loaderVersion}</span>
+              <span className="font-mono tabular-nums">
+                {formatVersionWithRevision(snapshot.host.loaderVersion, loaderCurRev, {
+                  showZero: loaderSameSemVerBump,
+                })}
+              </span>
             </CardTitle>
             <div className="flex items-center gap-2">
-              {loaderHasUpdate && (
+              {loaderHasUpdate && loaderCandidate && (
                 <Badge variant="outline" data-testid="loader-update-badge">
-                  {t(lang, 'updateAvailableBadge')}: v{latestLoaderVer}
+                  {t(lang, 'updateAvailableBadge')}:{' '}
+                  {formatVersionWithRevision(loaderCandidate.version, loaderCandidate.revision, {
+                    showZero: loaderSameSemVerBump,
+                  })}
                 </Badge>
               )}
               <Button
@@ -79,19 +336,24 @@ export function InstalledView({ snapshot }: { snapshot: MarketSnapshot }) {
         </CardHeader>
         {snapshot.autoStageHistory.length > 0 && (
           <CardContent className="space-y-1 pt-0">
-            {snapshot.autoStageHistory.slice(0, 5).map((h, i) => (
-              <div
-                key={`${h.txId}-${i}`}
-                className="flex items-center justify-between rounded bg-muted/40 px-2.5 py-1 font-mono text-gaku-micro"
-              >
-                <span>
-                  {h.packageId}: {h.fromVersion} → {h.toVersion}
-                </span>
-                <Badge variant={h.status === 'failed' ? 'destructive' : 'success'}>
-                  {formatAutoStageStatus(lang, h.status)}
-                </Badge>
-              </div>
-            ))}
+            {snapshot.autoStageHistory.slice(0, 5).map((h, i) => {
+              const sameVer = h.fromVersion === h.toVersion
+              const showZeroRev = sameVer && (h.fromRevision != null || h.toRevision != null)
+              return (
+                <div
+                  key={`${h.txId}-${i}`}
+                  className="flex items-center justify-between rounded bg-muted/40 px-2.5 py-1 font-mono text-gaku-micro"
+                >
+                  <span>
+                    {h.packageId}: {formatVersionWithRevision(h.fromVersion, h.fromRevision, { showZero: showZeroRev })} →{' '}
+                    {formatVersionWithRevision(h.toVersion, h.toRevision, { showZero: showZeroRev })}
+                  </span>
+                  <Badge variant={h.status === 'failed' ? 'destructive' : 'success'}>
+                    {formatAutoStageStatus(lang, h.status)}
+                  </Badge>
+                </div>
+              )
+            })}
           </CardContent>
         )}
       </Card>
@@ -117,112 +379,24 @@ export function InstalledView({ snapshot }: { snapshot: MarketSnapshot }) {
         </div>
 
         <div className="divide-y rounded-md border bg-card text-card-foreground" data-testid="installed-plugins-list">
-          {snapshot.localPlugins.length === 0 ? (
+          {runtimePlugins.length === 0 ? (
             <div className="px-3.5 py-4 text-center text-gaku-xs text-muted-foreground">
               {t(lang, 'noInstalledPlugins')}
             </div>
           ) : (
-            snapshot.localPlugins.map((lp) => {
-              const rec = lp.receipt ?? snapshot.receipts[lp.pluginId]
-              const matchedEntry = findCatalogMatchForLocal(lp, snapshot.catalog, rec)
-              const displayName = lp.name || lp.dllFilename
-              const targetId = lp.pluginId || lp.dllFilename
-              const installedVer = lp.version || rec?.version || ''
-              const latestVer = matchedEntry?.releases[0]?.version
-              const hasUpdate = Boolean(matchedEntry && latestVer && installedVer && latestVer !== installedVer)
-              const staged = snapshot.stagedOperations.some((s) => s.packageId === lp.pluginId)
-              const canUninstall = lp.pluginId !== 'gakuloader.core' && !lp.isAuxiliary
-
-              return (
-                <div key={lp.dllFilename} className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5">
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-semibold">{displayName}</span>
-                      {matchedEntry ? (
-                        <ChannelReviewBadges
-                          channel={matchedEntry.distributionChannel}
-                          reviewStatus={matchedEntry.reviewStatus}
-                          entry={matchedEntry}
-                          snapshot={snapshot}
-                          lang={lang}
-                          testIdSuffix={`installed-${targetId}`}
-                        />
-                      ) : (
-                        <ChannelReviewBadges
-                          channel={rec?.originTier === 'official' ? 'community' : 'author'}
-                          reviewStatus={
-                            rec?.originTier === 'official' || rec?.originTier === 'curated' ? 'reviewed' : 'unreviewed'
-                          }
-                          lang={lang}
-                          testIdSuffix={`installed-${targetId}`}
-                        />
-                      )}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5 text-gaku-xs text-muted-foreground">
-                      <span className="font-mono tabular-nums">
-                        v{installedVer || '?'} · {lp.dllFilename}
-                      </span>
-                      {staged ? (
-                        <Badge variant="default" data-testid={`installed-staged-badge-${targetId}`}>
-                          {t(lang, 'stagedBadge')}
-                        </Badge>
-                      ) : hasUpdate ? (
-                        <Badge variant="outline" data-testid={`installed-update-badge-${targetId}`}>
-                          {t(lang, 'updateAvailableBadge')}
-                        </Badge>
-                      ) : null}
-                    </div>
-                    {rec && (
-                      <div className="text-gaku-micro text-muted-foreground">
-                        {t(lang, 'originLabel')}:{' '}
-                        <span className="font-mono">{rec.repoFullName || rec.originFeedId}</span> ·{' '}
-                        {tf(lang, 'ownedFileCount', { count: rec.ownedFiles.length })}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    {hasUpdate && matchedEntry && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        disabled={snapshot.busy.active}
-                        onClick={() =>
-                          void marketStore.executeInstall(matchedEntry.id, {
-                            repoFullName: matchedEntry.repoFullName,
-                          })
-                        }
-                        data-testid={`installed-update-btn-${targetId}`}
-                      >
-                        <RiDownload2Fill className="size-3.5" />
-                        {t(lang, 'updateBtn')}
-                      </Button>
-                    )}
-                    {canUninstall && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() =>
-                          setPendingUninstall({
-                            packageId: targetId,
-                            dllFilename: lp.dllFilename,
-                            displayName,
-                          })
-                        }
-                        data-testid={`uninstall-btn-${targetId}`}
-                      >
-                        <RiDeleteBinLine className="size-3.5" />
-                        {t(lang, 'uninstallBtn')}
-                      </Button>
-                    )}
-                  </div>
-                </div>
-              )
-            })
+            runtimePlugins.map((item) => renderInstalledRow(item))
           )}
         </div>
       </div>
+
+      {companionComponents.length > 0 && (
+        <div className="space-y-2" data-testid="installed-components-section">
+          <h3 className="text-gaku-md font-semibold">{t(lang, 'installedComponentsTitle')}</h3>
+          <div className="divide-y rounded-md border bg-card text-card-foreground" data-testid="installed-components-list">
+            {companionComponents.map((item) => renderInstalledRow(item, `installed-component-${item.targetId}`))}
+          </div>
+        </div>
+      )}
 
       <ConfirmDialog
         open={pendingUninstall !== null}

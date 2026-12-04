@@ -19,9 +19,18 @@ struct StagedOpSummary {
     std::string kind;
     std::string action;
     std::string targetVersion;
+    std::optional<uint32_t> targetRevision;
     bool requiresCoreUpdater{false};
     bool verifyOfficialSignature{false};
     size_t fileCount{0};
+};
+
+struct PreparedStagedOp {
+    StagedOpSummary summary;
+    std::string txId;
+    std::filesystem::path payloadDir;
+    std::vector<std::string> ownedFiles;
+    std::string opJsonDump;
 };
 
 struct LastApplyResultSummary {
@@ -43,8 +52,35 @@ bool CancelStagedOperation(
     const std::string& txId,
     std::string& outError);
 
+// Downloads, verifies, extracts, checks full-file ownership/unmanaged conflicts, and writes
+// staged payloadDir (receipt.json + manifest.json) WITHOUT touching pending-updates.json yet.
+bool PreparePackageInstallOrUpdate(
+    Network::IHttpTransport& transport,
+    const MarketConfig& config,
+    const std::filesystem::path& localRoot,
+    const std::filesystem::path& dataRoot,
+    const HostBuildSnapshot& hostInfo,
+    const CatalogEntry& entry,
+    const ProvenanceSource& source,
+    const ReleaseAssetInfo& release,
+    const std::optional<InstallReceipt>& existingReceipt,
+    const std::map<std::string, InstallReceipt>& allReceipts,
+    const std::vector<LocalPluginInfo>& localPlugins,
+    const std::map<std::string, std::string>& plannedOwnedFilesLower,
+    bool confirmReplace,
+    bool isAutoStaged,
+    PreparedStagedOp& outPrepared,
+    std::string& outError);
+
+void CleanupPreparedStagedOps(const std::vector<PreparedStagedOp>& ops);
+
+bool CommitPreparedStagedOps(
+    const std::filesystem::path& localRoot,
+    const std::vector<PreparedStagedOp>& ops,
+    std::string& outError);
+
 // Downloads, verifies (SHA-256 + Ed25519 for loader/official system plugins), extracts ZIP safely,
-// writes staged receipt, and appends operation to Staging/pending-updates.json atomically.
+// writes staged receipt & manifest, and appends operation to Staging/pending-updates.json atomically.
 bool StagePackageInstallOrUpdate(
     Network::IHttpTransport& transport,
     const MarketConfig& config,
@@ -56,16 +92,26 @@ bool StagePackageInstallOrUpdate(
     const std::optional<InstallReceipt>& existingReceipt,
     bool isAutoStaged,
     StagedOpSummary& outStaged,
-    std::string& outError);
+    std::string& outError,
+    const HostBuildSnapshot& hostInfo = {},
+    const std::map<std::string, InstallReceipt>& allReceipts = {},
+    const std::vector<LocalPluginInfo>& localPlugins = {},
+    bool confirmReplace = false);
 
-// Stages an uninstall transaction (removes ownedFiles + receipt, NEVER touches Configs/PluginData/UserData).
+// Stages an uninstall transaction (removes ownedFiles + receipt + manifest, NEVER touches Configs/PluginData/UserData).
+// Checks reverse required dependencies unless force == true.
 bool StagePackageUninstall(
     const std::filesystem::path& localRoot,
     const std::string& packageId,
     const std::optional<InstallReceipt>& receipt,
     const std::string& fallbackEntryDll,
     StagedOpSummary& outStaged,
-    std::string& outError);
+    std::string& outError,
+    const std::filesystem::path& dataRoot = {},
+    const std::map<std::string, InstallReceipt>& allReceipts = {},
+    const std::vector<CatalogEntry>& catalog = {},
+    const std::vector<LocalPluginInfo>& localPlugins = {},
+    bool force = false);
 
 // Magpie-style auto-stage for official & system plugins.
 struct AutoStageResult {

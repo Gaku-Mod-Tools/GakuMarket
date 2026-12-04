@@ -1,3 +1,5 @@
+import { BridgeError } from './bridge/protocol'
+import { selectCandidateRelease } from './lib/catalogUtils'
 import type {
   CatalogEntry,
   InstallPlan,
@@ -7,6 +9,7 @@ import type {
   MarketMethodName,
   MarketMethods,
   MarketSnapshot,
+  ReleaseChannel,
   UiLanguage,
 } from './protocol'
 
@@ -439,6 +442,104 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
           },
         ],
       },
+      {
+        id: 'gaku.burst-bridge',
+        entryKey: 'gaku.burst-bridge#crested-ezios/gakuburstbridge',
+        repoFullName: 'crested-ezios/GakuBurstBridge',
+        defaultBranch: 'main',
+        kind: 'component',
+        systemPlugin: false,
+        name: 'GakuBurstBridge',
+        localizedNames: {
+          'zh-CN': 'GakuBurstBridge 物理伴生库',
+          'zh-TW': 'GakuBurstBridge 物理伴生庫',
+          en: 'GakuBurstBridge',
+          ja: 'GakuBurstBridge',
+        },
+        summary: 'Optional Windows x64 native Burst Swing physics companion library loaded on demand by GakuMotion.',
+        localizedSummaries: {
+          'zh-CN': '由 GakuMotion 按需加载的可选 Windows x64 原生 Burst Swing 物理伴生库。',
+          'zh-TW': '由 GakuMotion 按需載入的可選 Windows x64 原生 Burst Swing 物理伴生庫。',
+          ja: 'GakuMotion がオンデマンドで読み込むオプションの Windows x64 ネイティブ Burst Swing 物理コンパニオンライブラリ。',
+        },
+        authors: ['crested-ezios'],
+        maintainers: ['crested-ezios'],
+        license: 'MIT',
+        categories: ['physics', 'companion'],
+        tags: ['physics', 'burst-swing', 'companion-dll'],
+        repositoryUrl: 'https://github.com/crested-ezios/GakuBurstBridge',
+        issuesUrl: 'https://github.com/crested-ezios/GakuBurstBridge/issues',
+        homepageUrl: 'https://github.com/crested-ezios/GakuBurstBridge',
+        minLoaderVersion: '>=1.1.0',
+        entryDll: 'GakuBurstBridge.dll',
+        auxiliaryDlls: [],
+        dependencies: [{ id: 'gaku.motion', versionRange: '>=0.1.0', kind: 'optional' }],
+        conflicts: [],
+        primaryTier: 'curated',
+        primaryFeedId: 'curated',
+        primarySourceUrl: 'https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/curated.json',
+        distributionChannel: 'author',
+        reviewStatus: 'reviewed',
+        hasRelease: true,
+        unreviewed: false,
+        owner: {
+          login: 'crested-ezios',
+          displayName: 'crested-ezios',
+          profileUrl: 'https://github.com/crested-ezios',
+        },
+        stars: 32,
+        addedAtUtc: '2026-11-15T00:00:00Z',
+        pushedAtUtc: '2026-11-27T08:00:00Z',
+        latestReleaseAtUtc: '2026-11-27T08:00:00Z',
+        effectiveUpdatedAtUtc: '2026-11-27T08:00:00Z',
+        withdrawn: { withdrawn: false, reason: '', replacementId: '', severity: 'high' },
+        compatibility: {
+          source: 'manifest',
+          minLoaderVersion: '>=1.1.0',
+          abiVersion: 1,
+          conflicts: [],
+        },
+        allSources: [
+          {
+            tier: 'curated',
+            feedId: 'curated',
+            feedName: 'Curated Registry',
+            sourceUrl: 'https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/curated.json',
+            repoFullName: 'crested-ezios/GakuBurstBridge',
+            hasRelease: true,
+            releases: [
+              {
+                version: '0.2.0',
+                revision: 1,
+                releaseTag: 'v0.2.0-r1',
+                prerelease: false,
+                publishedAtUtc: '2026-11-27T08:00:00Z',
+                downloadUrl: 'https://github.com/crested-ezios/GakuBurstBridge/releases/download/v0.2.0-r1/GakuBurstBridge-0.2.0-win-x64.zip',
+                assetName: 'GakuBurstBridge-0.2.0-win-x64.zip',
+                sha256: 'bb2200',
+                hasSignature: false,
+                releaseNotes: 'Rebuilt Burst Swing companion library.',
+                sizeBytes: 980100,
+              },
+            ],
+          },
+        ],
+        releases: [
+          {
+            version: '0.2.0',
+            revision: 1,
+            releaseTag: 'v0.2.0-r1',
+            prerelease: false,
+            publishedAtUtc: '2026-11-27T08:00:00Z',
+            downloadUrl: 'https://github.com/crested-ezios/GakuBurstBridge/releases/download/v0.2.0-r1/GakuBurstBridge-0.2.0-win-x64.zip',
+            assetName: 'GakuBurstBridge-0.2.0-win-x64.zip',
+            sha256: 'bb2200',
+            hasSignature: false,
+            releaseNotes: 'Rebuilt Burst Swing companion library.',
+            sizeBytes: 980100,
+          },
+        ],
+      },
     ]
 
     this.snapshot = {
@@ -517,6 +618,28 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
           entryDll: 'GakuMotion.dll',
           auxiliaryDlls: [],
           ownedFiles: ['plugins/GakuMotion.dll'],
+          autoStaged: false,
+        },
+        'gaku.burst-bridge': {
+          schema: 'gakuloader-receipt/1',
+          packageId: 'gaku.burst-bridge',
+          kind: 'component',
+          version: '0.2.0',
+          revision: 0,
+          releaseTag: 'v0.2.0',
+          originTier: 'curated',
+          originFeedId: 'curated',
+          originUrl: 'https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/curated.json',
+          repoFullName: 'crested-ezios/GakuBurstBridge',
+          repositoryUrl: 'https://github.com/crested-ezios/GakuBurstBridge',
+          channel: 'stable',
+          pinnedVersion: '',
+          installedAtUtc: '2026-11-22T09:00:00Z',
+          sha256: 'bb1100',
+          assetName: 'GakuBurstBridge-0.2.0-win-x64.zip',
+          entryDll: 'GakuBurstBridge.dll',
+          auxiliaryDlls: [],
+          ownedFiles: ['plugins/GakuBurstBridge.dll'],
           autoStaged: false,
         },
       },
@@ -684,24 +807,48 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
         const recRepo = (rec?.repoFullName ?? '').toLowerCase()
         const candRepo = (entry.repoFullName ?? '').toLowerCase()
         const crossRepoConflict = Boolean(rec && recRepo && candRepo && recRepo !== candRepo && !p.confirmReplace)
+        const localManual = !rec && entry.id !== 'gakuloader.core'
+          ? this.snapshot.localPlugins.find((lp) => lp.pluginId === entry.id)
+          : undefined
+        const localManualConflict = Boolean(localManual && !p.confirmReplace && !p.confirmOverwrite)
+        const requiresReplacement = crossRepoConflict || localManualConflict
         const originSwitchNeeded = Boolean(
-          !crossRepoConflict && !p.confirmReplace && rec && rec.originFeedId !== targetFeed && !p.confirmOriginSwitch,
+          !requiresReplacement && !p.confirmReplace && rec && rec.originFeedId !== targetFeed && !p.confirmOriginSwitch,
         )
+        const channel = ((p.channel as ReleaseChannel | undefined) ??
+          this.snapshot.packagePrefs[entry.id]?.channel ??
+          this.snapshot.settings.defaultChannel)
+        const requestedVer = (p.version as string | undefined) || this.snapshot.packagePrefs[entry.id]?.pinnedVersion
+        const chosenRel = selectCandidateRelease(entry, channel, requestedVer)
         const plan: InstallPlan = {
-          allowed: !entry.withdrawn.withdrawn && entry.hasRelease && !crossRepoConflict && !originSwitchNeeded,
-          requiresReplacement: crossRepoConflict,
-          conflictingPackageId: crossRepoConflict ? rec?.packageId : undefined,
-          conflictingRepo: crossRepoConflict ? rec?.repoFullName : undefined,
-          conflictingVersion: crossRepoConflict ? rec?.version : undefined,
+          allowed: !entry.withdrawn.withdrawn && Boolean(chosenRel) && !requiresReplacement && !originSwitchNeeded,
+          requiresReplacement,
+          conflictingPackageId: crossRepoConflict
+            ? rec?.packageId
+            : localManualConflict
+              ? localManual?.pluginId
+              : undefined,
+          conflictingRepo: crossRepoConflict
+            ? rec?.repoFullName
+            : localManualConflict
+              ? 'local-manual'
+              : undefined,
+          conflictingVersion: crossRepoConflict
+            ? rec?.version
+            : localManualConflict
+              ? localManual?.version
+              : undefined,
           blockReason: entry.withdrawn.withdrawn
             ? entry.withdrawn.reason
-            : !entry.hasRelease
+            : !chosenRel
               ? 'No release asset available'
               : crossRepoConflict
                 ? `Conflicting repository installed for ${entry.id} (${rec.repoFullName} v${rec.version}). Replace existing plugin to install from ${entry.repoFullName}.`
-                : originSwitchNeeded
-                  ? `Origin Pinning: installed from ${rec.originTier} (${rec.originFeedId}), candidate is ${entry.primaryTier} (${targetFeed}).`
-                  : '',
+                : localManualConflict
+                  ? `Unmanaged local plugin already installed for ${entry.id} (${localManual?.dllFilename}). Confirm overwrite to continue.`
+                  : originSwitchNeeded
+                    ? `Origin Pinning: installed from ${rec.originTier} (${rec.originFeedId}), candidate is ${entry.primaryTier} (${targetFeed}).`
+                    : '',
           originPin: {
             pinned: Boolean(rec),
             originMatches: !rec || (!crossRepoConflict && rec.originFeedId === targetFeed),
@@ -714,13 +861,15 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
             requiresUserConfirmation: originSwitchNeeded,
             message: originSwitchNeeded ? 'Origin switch requires user confirmation.' : '',
           },
-          steps: entry.hasRelease
+          steps: chosenRel
             ? [
                 {
                   packageId: entry.id,
                   name: entry.name,
                   kind: entry.kind,
-                  targetVersion: (p.version as string) || entry.releases[0]?.version || '1.0.0',
+                  targetVersion: chosenRel.version,
+                  targetRevision: chosenRel.revision ?? null,
+                  releaseTag: chosenRel.releaseTag,
                   tier: entry.primaryTier,
                   feedId: targetFeed,
                   repoFullName: entry.repoFullName,
@@ -744,14 +893,20 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
           this.snapshot.catalog.find(
             (c) => c.id === p.packageId && (!repoHint || (c.repoFullName ?? '').toLowerCase() === repoHint),
           ) ?? this.snapshot.catalog.find((c) => c.id === p.packageId)
-        if (entry && entry.releases.length > 0) {
+        const channel = ((p.channel as ReleaseChannel | undefined) ??
+          (entry ? this.snapshot.packagePrefs[entry.id]?.channel : undefined) ??
+          this.snapshot.settings.defaultChannel)
+        const requestedVer = (p.version as string | undefined) || (entry ? this.snapshot.packagePrefs[entry.id]?.pinnedVersion : undefined)
+        const chosenRel = entry ? selectCandidateRelease(entry, channel, requestedVer) ?? entry.releases[0] : undefined
+        if (entry && chosenRel) {
           this.snapshot.stagedOperations = this.snapshot.stagedOperations.filter((o) => o.packageId !== entry.id)
           this.snapshot.stagedOperations.push({
             txId: `tx-mock-${entry.id}`,
             packageId: entry.id,
             kind: entry.kind,
             action: this.snapshot.receipts[entry.id] ? 'update' : 'install',
-            targetVersion: (p.version as string) || entry.releases[0].version,
+            targetVersion: chosenRel.version,
+            targetRevision: chosenRel.revision ?? null,
             requiresCoreUpdater: entry.kind === 'loader',
             verifyOfficialSignature: entry.kind === 'loader' || entry.primaryTier === 'official',
             fileCount: 1,
@@ -763,18 +918,44 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
         return { jobId: 'mock-install', started: true } as MarketMethods[M]['result']
       }
       case 'package.uninstall': {
+        const pkgId = String(p.packageId)
+        const installedIds = new Set<string>(Object.keys(this.snapshot.receipts))
+        for (const lp of this.snapshot.localPlugins) {
+          if (lp.pluginId) installedIds.add(lp.pluginId)
+        }
+        const dependents: string[] = []
+        for (const otherId of installedIds) {
+          if (otherId === pkgId) continue
+          const rec = this.snapshot.receipts[otherId]
+          const recRepo = (rec?.repoFullName ?? '').toLowerCase()
+          const catEntry =
+            this.snapshot.catalog.find(
+              (c) => c.id === otherId && (!recRepo || (c.repoFullName ?? '').toLowerCase() === recRepo),
+            ) ?? this.snapshot.catalog.find((c) => c.id === otherId)
+          if (catEntry?.dependencies.some((d) => d.kind === 'required' && d.id === pkgId)) {
+            dependents.push(otherId)
+          }
+        }
+        if (dependents.length > 0) {
+          throw new BridgeError(
+            'dependency_blocked',
+            `Required by installed package(s): ${dependents.join(', ')}`,
+            { dependents },
+          )
+        }
+        const rec = this.snapshot.receipts[pkgId]
         this.snapshot.stagedOperations.push({
-          txId: `tx-uninst-${String(p.packageId)}`,
-          packageId: String(p.packageId),
-          kind: 'plugin',
+          txId: `tx-uninst-${pkgId}`,
+          packageId: pkgId,
+          kind: rec?.kind ?? 'plugin',
           action: 'uninstall',
           targetVersion: '',
           requiresCoreUpdater: false,
           verifyOfficialSignature: false,
-          fileCount: 0,
+          fileCount: rec?.ownedFiles.length ?? 0,
         })
         this.emit('state.changed', this.snapshot)
-        return { txId: `tx-uninst-${String(p.packageId)}`, packageId: String(p.packageId) } as MarketMethods[M]['result']
+        return { txId: `tx-uninst-${pkgId}`, packageId: pkgId } as MarketMethods[M]['result']
       }
       case 'package.setEnabled': {
         const lp = this.snapshot.localPlugins.find((x) => x.dllFilename === p.dllFilename)

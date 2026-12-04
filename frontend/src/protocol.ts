@@ -10,6 +10,8 @@ export type UiLanguage = 'zh-CN' | 'zh-TW' | 'en' | 'ja'
 
 export interface ReleaseAssetInfo {
   version: string
+  revision?: number | null
+  releaseTag?: string
   prerelease: boolean
   publishedAtUtc: string
   downloadUrl: string
@@ -78,7 +80,7 @@ export interface CatalogEntry {
   entryKey?: string
   repoFullName?: string
   defaultBranch?: string
-  kind: 'plugin' | 'system-plugin' | 'loader'
+  kind: 'plugin' | 'system-plugin' | 'loader' | 'component'
   systemPlugin: boolean
   name: string
   localizedNames: Record<string, string>
@@ -86,6 +88,7 @@ export interface CatalogEntry {
   localizedSummaries: Record<string, string>
   localizedReadmes?: Record<string, string>
   version?: string
+  revision?: number | null
   icon?: string
   iconDark?: string
   iconUrl?: string
@@ -133,6 +136,8 @@ export interface InstallReceipt {
   packageId: string
   kind: string
   version: string
+  revision?: number | null
+  releaseTag?: string
   originTier: TrustTier
   originFeedId: string
   originUrl: string
@@ -142,6 +147,7 @@ export interface InstallReceipt {
   pinnedVersion: string
   installedAtUtc: string
   sha256: string
+  assetName?: string
   entryDll: string
   auxiliaryDlls: string[]
   ownedFiles: string[]
@@ -153,6 +159,7 @@ export interface LocalPluginInfo {
   pluginId: string
   name: string
   version: string
+  revision?: number | null
   subVersion: string
   loadState: number
   configuredEnabled: boolean
@@ -170,6 +177,7 @@ export interface StagedOperationSummary {
   kind: string
   action: 'install' | 'update' | 'uninstall'
   targetVersion: string
+  targetRevision?: number | null
   requiresCoreUpdater: boolean
   verifyOfficialSignature: boolean
   fileCount: number
@@ -195,7 +203,9 @@ export interface AutoStageHistoryEntry {
   txId: string
   packageId: string
   fromVersion: string
+  fromRevision?: number | null
   toVersion: string
+  toRevision?: number | null
   timestampUtc: string
   status: string
   detail: string
@@ -282,6 +292,8 @@ export interface PlannedInstallStep {
   name: string
   kind: string
   targetVersion: string
+  targetRevision?: number | null
+  releaseTag?: string
   tier: TrustTier
   feedId: string
   repoFullName?: string
@@ -295,6 +307,8 @@ export interface InstallPlan {
   allowed: boolean
   blockReason: string
   requiresReplacement?: boolean
+  requiresOverwrite?: boolean
+  unmanagedFiles?: string[]
   conflictingPackageId?: string
   conflictingRepo?: string
   conflictingVersion?: string
@@ -329,6 +343,7 @@ export type MarketMethods = {
       channel?: ReleaseChannel
       confirmOriginSwitch?: boolean
       confirmReplace?: boolean
+      confirmOverwrite?: boolean
       feedId?: string
     }
     result: InstallPlan
@@ -341,6 +356,7 @@ export type MarketMethods = {
       channel?: ReleaseChannel
       confirmOriginSwitch?: boolean
       confirmReplace?: boolean
+      confirmOverwrite?: boolean
       feedId?: string
     }
     result: { jobId: string; started: boolean }

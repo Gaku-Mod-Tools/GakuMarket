@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+#include "../include/GakuPluginManagement.h"
+#include "../include/GakuPluginMetadata.h"
 #include "MarketCatalog.hpp"
 #include "MarketCrypto.hpp"
 #include "MarketNetwork.hpp"
@@ -665,8 +667,9 @@ void TestBridgeAndStagingEndToEnd() {
         langHooks.assetsDir = []() { return std::wstring(L"C:\\fake\\GakuMarket.UI"); };
         langHooks.language = [&]() { return hostLang; };
         GakuMarket::WebPanel::Bridge langBridge(langMockHttp, std::move(langHooks), true);
-        CHECK(std::filesystem::exists(dataRoot / L"manifests" / L"gakuloader.core.json"));
-        CHECK(std::filesystem::exists(dataRoot / L"manifests" / L"gaku.market.json"));
+        // Manifest 3-state isolation: Bridge startup MUST NOT write catalog manifests into manifests/
+        CHECK(!std::filesystem::exists(dataRoot / L"manifests" / L"gakuloader.core.json"));
+        CHECK(!std::filesystem::exists(dataRoot / L"manifests" / L"gaku.market.json"));
         langBridge.SetEventSink([](void* ud, const char* evtJson) {
             auto* st = static_cast<SinkState*>(ud);
             const auto doc = json::parse(evtJson);
@@ -872,16 +875,20 @@ void TestBridgeAndStagingEndToEnd() {
     CHECK(op["action"] == "install");
     CHECK(op["receiptTargetRelPath"] == "PluginData/gaku.market/receipts/gaku.curated-test.json");
     CHECK(op["receiptPayloadRelPath"] == "receipt.json");
+    CHECK(op["manifestTargetRelPath"] == "PluginData/gaku.market/manifests/gaku.curated-test.json");
+    CHECK(op["manifestPayloadRelPath"] == "manifest.json");
     CHECK(op["iniPluginEnable"]["dllFilename"] == "GakuTestOfficial.dll");
 
-    // Verify embedded gakuloader-plugin.json (including maintainers) was persisted to manifests/
-    std::string persistedManifestText;
-    CHECK(GakuMarket::Utils::ReadTextFile(dataRoot / L"manifests" / L"gaku.curated-test.json", persistedManifestText, err));
-    const json persistedManifest = json::parse(persistedManifestText);
-    CHECK(persistedManifest["schema"] == "gakuloader-plugin/1");
-    CHECK(persistedManifest["authors"] == json::array({"chihya72"}));
-    CHECK(persistedManifest["maintainers"] == json::array({"crested-ezios"}));
-    CHECK(std::filesystem::exists(dataRoot / L"manifests" / L"someone.cool.json"));
+    // Verify embedded gakuloader-plugin.json was staged in payloadDir/manifest.json and NOT written directly to dataRoot/manifests/
+    CHECK(!std::filesystem::exists(dataRoot / L"manifests" / L"gaku.curated-test.json"));
+    CHECK(!std::filesystem::exists(dataRoot / L"manifests" / L"someone.cool.json"));
+    std::string stagedManifestText;
+    const auto stagedPayloadDir = localRoot / L"Staging" / L"payloads" / GakuMarket::Utils::Utf8ToWide(op["payloadDir"].get<std::string>());
+    CHECK(GakuMarket::Utils::ReadTextFile(stagedPayloadDir / L"manifest.json", stagedManifestText, err));
+    const json stagedManifest = json::parse(stagedManifestText);
+    CHECK(stagedManifest["schema"] == "gakuloader-plugin/1");
+    CHECK(stagedManifest["authors"] == json::array({"chihya72"}));
+    CHECK(stagedManifest["maintainers"] == json::array({"crested-ezios"}));
 
     // 5. Feed CRUD + settings + arm + applyNow
     CHECK(json::parse(bridge.HandleMessageForTest(
@@ -893,10 +900,15 @@ void TestBridgeAndStagingEndToEnd() {
         R"({"v":1,"type":"request","id":8,"method":"updates.applyNow","params":{"launchUpdaterOnExit":true}})")).at("ok") == true);
     CHECK(exitRequested == true);
 
-    // 6. Uninstall stages removal and never touches UserData/Configs
+    // 6. Uninstall stages removal + manifest removal and never touches UserData/Configs
     const auto uninst = json::parse(bridge.HandleMessageForTest(
         R"({"v":1,"type":"request","id":9,"method":"package.uninstall","params":{"packageId":"gaku.curated-test","dllFilename":"GakuTestOfficial.dll"}})"));
     CHECK(uninst["ok"] == true);
+    CHECK(GakuMarket::Utils::ReadTextFile(localRoot / L"Staging" / L"pending-updates.json", pendingText, err));
+    const json uninstDoc = json::parse(pendingText);
+    CHECK(uninstDoc["operations"].size() == 1);
+    CHECK(uninstDoc["operations"][0]["manifestTargetRelPath"] == "PluginData/gaku.market/manifests/gaku.curated-test.json");
+    CHECK(uninstDoc["operations"][0]["manifestPayloadRelPath"] == "");
 }
 
 void TestForkIdentityChannelSortingAndReplacement() {
@@ -1295,6 +1307,738 @@ void TestStartupCatalogCacheAndAsyncMultiLangDetail() {
     }
 }
 
+void TestPhase1ManifestThreeStateAndConsistency() {
+    using namespace GakuMarket;
+    using namespace GakuMarket::Catalog;
+
+    const auto root = MakeTempDir("phase1_manifest_3state");
+    const auto localRoot = root / L"GakuLoader";
+    const auto dataRoot = localRoot / L"PluginData" / L"gaku.market";
+    std::filesystem::create_directories(dataRoot / L"manifests");
+
+    // Pre-existing installed manifest at v0.1.0 must NOT be overwritten by catalog refresh!
+    const std::string installedManifestStr = R"({
+      "schema": "gakuloader-plugin/1",
+      "id": "gaku.reltest",
+      "kind": "plugin",
+      "name": "Installed RelTest",
+      "version": "0.1.0",
+      "compatibility": { "minLoaderVersion": ">=1.0.0", "abiVersion": 1 },
+      "install": { "layout": "plugins-root", "entryDll": "RelTest.dll" }
+    })";
+    std::string err;
+    CHECK(Utils::WriteTextAtomic(dataRoot / L"manifests" / L"gaku.reltest.json", installedManifestStr, err));
+
+    MockHttpTransport http;
+    http.routes["https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/official.json"] = {
+        200, R"({"packages":[]})", ""
+    };
+    http.routes["https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/curated.json"] = {
+        200, R"({"packages":[]})", ""
+    };
+    http.routes["https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/withdrawn.json"] = {
+        200, R"({"withdrawn":[]})", ""
+    };
+    http.routes["https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/dist/tagged.json"] = {
+        200,
+        R"({
+          "generatedAt": "2099-01-01T00:00:00Z",
+          "repositories": [
+            {
+              "fullName": "dev/RelTest",
+              "repositoryUrl": "https://github.com/dev/RelTest",
+              "manifest": {
+                "schema": "gakuloader-plugin/1",
+                "id": "gaku.reltest",
+                "kind": "plugin",
+                "name": "Catalog RelTest",
+                "version": "0.2.0",
+                "compatibility": { "minLoaderVersion": ">=1.2.0", "abiVersion": 1 },
+                "install": { "layout": "plugins-root", "entryDll": "RelTest.dll" }
+              },
+              "releases": [
+                {
+                  "tag_name": "v0.2.0",
+                  "version": "0.2.0",
+                  "downloadUrl": "https://github.com/dev/RelTest/releases/download/v0.2.0/RelTest.zip"
+                },
+                {
+                  "tag_name": "v0.1.0",
+                  "version": "0.1.0",
+                  "downloadUrl": "https://github.com/dev/RelTest/releases/download/v0.1.0/RelTest.zip"
+                }
+              ]
+            }
+          ]
+        })",
+        ""
+    };
+    // Tag v0.1.0 has its own historical manifest allowing >=1.1.0; tag v0.2.0 returns 404 (fallback to catalog).
+    http.routes["https://raw.githubusercontent.com/dev/RelTest/v0.1.0/gakuloader-plugin.json"] = {
+        200,
+        R"({
+          "schema": "gakuloader-plugin/1",
+          "id": "gaku.reltest",
+          "kind": "plugin",
+          "name": "Historical RelTest 0.1.0",
+          "version": "0.1.0",
+          "compatibility": { "minLoaderVersion": ">=1.1.0", "abiVersion": 1 },
+          "install": { "layout": "plugins-root", "entryDll": "RelTest.dll" }
+        })",
+        ""
+    };
+
+    MarketConfig cfg;
+    const auto refreshed = RefreshCatalogFromNetwork(http, cfg, dataRoot, false, true);
+
+    // Installed manifest on disk was NOT overwritten by catalog refresh!
+    std::string afterRefreshManifest;
+    CHECK(Utils::ReadTextFile(dataRoot / L"manifests" / L"gaku.reltest.json", afterRefreshManifest, err));
+    CHECK(afterRefreshManifest == installedManifestStr);
+
+    // Old host 1.1.0: v0.2.0 (falls back to catalog >=1.2.0) is blocked, but v0.1.0 (tag manifest >=1.1.0) succeeds and caches under release-manifests!
+    HostBuildSnapshot oldHost;
+    oldHost.loaderVersion = "1.1.0";
+    const auto plan020 = ResolveInstallPlan(
+        "gaku.reltest", refreshed.entries, {}, {}, oldHost, cfg, "0.2.0",
+        std::nullopt, false, "", "dev/RelTest", false, &http, dataRoot);
+    CHECK(!plan020.allowed);
+
+    const auto plan010 = ResolveInstallPlan(
+        "gaku.reltest", refreshed.entries, {}, {}, oldHost, cfg, "0.1.0",
+        std::nullopt, false, "", "dev/RelTest", false, &http, dataRoot);
+    CHECK(plan010.allowed);
+    CHECK(plan010.steps.size() == 1);
+    CHECK(plan010.steps[0].releaseTag == "v0.1.0");
+    CHECK(std::filesystem::exists(dataRoot / L"feeds-cache" / L"release-manifests"));
+
+    // Package-internal consistency check in StagePackageInstallOrUpdate:
+    // Embedded manifest with mismatched entryDll must fail and clean up payloadDir!
+    ZipBuildEntry dll;
+    dll.name = "RelTest.dll";
+    dll.rawData = {'M', 'Z', 'O', 'K'};
+    ZipBuildEntry badManifest;
+    badManifest.name = "gakuloader-plugin.json";
+    const std::string badManStr = R"({"schema":"gakuloader-plugin/1","id":"gaku.reltest","kind":"plugin","name":"Bad","install":{"layout":"plugins-root","entryDll":"WrongName.dll"}})";
+    badManifest.rawData.assign(badManStr.begin(), badManStr.end());
+    const auto badZip = BuildZipBytes({dll, badManifest});
+    http.routes["https://github.com/dev/RelTest/releases/download/v0.1.0/RelTest.zip"] = {
+        200, std::string(badZip.begin(), badZip.end()), ""
+    };
+
+    const CatalogEntry* relEntry = nullptr;
+    for (const auto& e : refreshed.entries) {
+        if (e.manifest.id == "gaku.reltest") relEntry = &e;
+    }
+    CHECK(relEntry != nullptr);
+    Staging::StagedOpSummary staged;
+    CHECK(!Staging::StagePackageInstallOrUpdate(
+        http, cfg, localRoot, dataRoot, *relEntry, relEntry->allSources.front(),
+        relEntry->releases[1], std::nullopt, false, staged, err, oldHost));
+    CHECK(err.find("entryDll mismatch") != std::string::npos);
+    CHECK(!std::filesystem::exists(localRoot / L"Staging" / L"pending-updates.json"));
+}
+
+void TestPhase1DependencyBindingAndOriginPinning() {
+    using namespace GakuMarket;
+    using namespace GakuMarket::Catalog;
+
+    // 1. CheckOriginPinning: unknown source MUST NOT match known repo, and LocalManual must not match remote!
+    InstallReceipt knownRepoRec;
+    knownRepoRec.packageId = "gaku.x";
+    knownRepoRec.originTier = TrustTier::Curated;
+    knownRepoRec.originFeedId = "curated";
+    knownRepoRec.repoFullName = "owner/repo";
+    CHECK(!CheckOriginPinning(knownRepoRec, TrustTier::Curated, "curated", "", "").originMatches);
+
+    InstallReceipt unknownRepoRec;
+    unknownRepoRec.packageId = "gaku.x";
+    unknownRepoRec.originTier = TrustTier::LocalManual;
+    unknownRepoRec.originFeedId = "";
+    unknownRepoRec.originUrl = "";
+    CHECK(!CheckOriginPinning(unknownRepoRec, TrustTier::Curated, "curated", kCuratedFeedUrl, "owner/repo").originMatches);
+    CHECK(!CheckOriginPinning(unknownRepoRec, TrustTier::Curated, "curated", "", "").originMatches);
+
+    InstallReceipt customEmptyRepoRec;
+    customEmptyRepoRec.packageId = "gaku.x";
+    customEmptyRepoRec.originTier = TrustTier::CustomFeed;
+    customEmptyRepoRec.originFeedId = "f1";
+    customEmptyRepoRec.originUrl = "https://a.example/feed.json";
+    CHECK(!CheckOriginPinning(customEmptyRepoRec, TrustTier::CustomFeed, "f1", "https://b.example/feed.json", "").originMatches);
+    CHECK(CheckOriginPinning(customEmptyRepoRec, TrustTier::CustomFeed, "f1", "https://a.example/feed.json", "").originMatches);
+
+    // 2. Recursive dependency selection:
+    //    (a) Multiple unreviewed GithubDiscovered forks at highest tier -> blocked with ambiguity!
+    PluginManifest appM, depFork1, depFork2;
+    std::string err;
+    CHECK(ParseManifestJsonText(R"({
+      "schema": "gakuloader-plugin/1",
+      "id": "gaku.consumer",
+      "kind": "plugin",
+      "name": "Consumer",
+      "dependencies": [{ "id": "gaku.shareddep", "versionRange": ">=1.0.0", "kind": "required" }],
+      "install": { "layout": "plugins-root", "entryDll": "Consumer.dll" }
+    })", appM, err));
+    CHECK(ParseManifestJsonText(R"({
+      "schema": "gakuloader-plugin/1",
+      "id": "gaku.shareddep",
+      "kind": "plugin",
+      "name": "Dep Fork 1",
+      "links": { "repository": "https://github.com/fork1/SharedDep" },
+      "install": { "layout": "plugins-root", "entryDll": "SharedDep.dll" }
+    })", depFork1, err));
+    CHECK(ParseManifestJsonText(R"({
+      "schema": "gakuloader-plugin/1",
+      "id": "gaku.shareddep",
+      "kind": "plugin",
+      "name": "Dep Fork 2",
+      "links": { "repository": "https://github.com/fork2/SharedDep" },
+      "install": { "layout": "plugins-root", "entryDll": "SharedDep.dll" }
+    })", depFork2, err));
+
+    auto mkSrc = [](TrustTier tier, const std::string& feedId, const std::string& repo, const std::string& ver, const std::string& ts) {
+        ProvenanceSource s;
+        s.tier = tier;
+        s.feedId = feedId;
+        s.repoFullName = repo;
+        s.pushedAtUtc = ts;
+        s.hasRelease = true;
+        s.releases.push_back({ver, false, ts, "https://example.com/" + repo + ".zip", "pkg.zip", "", "", "", "", 10});
+        return s;
+    };
+
+    const auto ambigCatalog = MergeCatalogSources({
+        {appM, mkSrc(TrustTier::Curated, "curated", "org/Consumer", "1.0.0", "2026-12-01T00:00:00Z")},
+        {depFork1, mkSrc(TrustTier::GithubDiscovered, "github-live", "fork1/SharedDep", "1.0.0", "2026-12-01T00:00:00Z")},
+        {depFork2, mkSrc(TrustTier::GithubDiscovered, "github-live", "fork2/SharedDep", "1.1.0", "2026-12-02T00:00:00Z")},
+    }, {});
+
+    HostBuildSnapshot host;
+    host.loaderVersion = "1.2.0";
+    MarketConfig cfg;
+
+    const auto planAmbig = ResolveInstallPlan("gaku.consumer", ambigCatalog, {}, {}, host, cfg);
+    CHECK(!planAmbig.allowed);
+    CHECK(planAmbig.blockReason.find("Ambiguous dependency sources") != std::string::npos);
+
+    //    (b) Adding a Curated source for gaku.shareddep resolves ambiguity in favor of Curated even though fork2 pushed later!
+    PluginManifest depCurated = depFork1;
+    depCurated.repositoryUrl = "https://github.com/official/SharedDep";
+    const auto resolvedCatalog = MergeCatalogSources({
+        {appM, mkSrc(TrustTier::Curated, "curated", "org/Consumer", "1.0.0", "2026-12-01T00:00:00Z")},
+        {depCurated, mkSrc(TrustTier::Curated, "curated", "official/SharedDep", "1.0.0", "2026-11-01T00:00:00Z")},
+        {depFork2, mkSrc(TrustTier::GithubDiscovered, "github-live", "fork2/SharedDep", "1.1.0", "2026-12-02T00:00:00Z")},
+    }, {});
+
+    const auto planCuratedDep = ResolveInstallPlan("gaku.consumer", resolvedCatalog, {}, {}, host, cfg);
+    CHECK(planCuratedDep.allowed);
+    CHECK(planCuratedDep.steps.size() == 2);
+    CHECK(planCuratedDep.steps[0].packageId == "gaku.shareddep");
+    CHECK(planCuratedDep.steps[0].repoFullName == "official/SharedDep");
+
+    //    (c) If gaku.shareddep is installed from fork1/SharedDep at 0.9.0 (needs update for >=1.0.0),
+    //        ResolveInstallPlan binds to fork1/SharedDep, or blocks cross-repo if fork1 is gone!
+    InstallReceipt depRec;
+    depRec.packageId = "gaku.shareddep";
+    depRec.version = "0.9.0";
+    depRec.originTier = TrustTier::GithubDiscovered;
+    depRec.originFeedId = "github-live";
+    depRec.repoFullName = "fork1/SharedDep";
+    depRec.ownedFiles = {"plugins/SharedDep.dll"};
+
+    const auto planCrossDepBlocked = ResolveInstallPlan(
+        "gaku.consumer", resolvedCatalog, {{"gaku.shareddep", depRec}}, {}, host, cfg);
+    CHECK(!planCrossDepBlocked.allowed);
+    CHECK(planCrossDepBlocked.requiresReplacement);
+    CHECK(planCrossDepBlocked.conflictingPackageId == "gaku.shareddep");
+    CHECK(planCrossDepBlocked.conflictingRepo == "fork1/SharedDep");
+}
+
+void TestPhase1FullFileOwnershipInPlanConflictsAndRollback() {
+    using namespace GakuMarket;
+
+    const auto root = MakeTempDir("phase1_ownership_rollback");
+    const auto localRoot = root / L"GakuLoader";
+    const auto dataRoot = localRoot / L"PluginData" / L"gaku.market";
+    const auto pluginsDir = localRoot / L"plugins";
+    std::filesystem::create_directories(dataRoot / L"receipts");
+    std::filesystem::create_directories(pluginsDir / L"libs");
+
+    // Build two ZIPs sharing "plugins/libs/shared.dll" to test in-plan conflict + atomic rollback!
+    ZipBuildEntry depDll{"DepA.dll", {'M', 'Z', 'D', 'A'}, {}, 0, 0};
+    ZipBuildEntry sharedLib{"libs/shared.dll", {'M', 'Z', 'S', '1'}, {}, 0, 0};
+    const auto depZip = BuildZipBytes({depDll, sharedLib});
+
+    ZipBuildEntry appDll{"AppB.dll", {'M', 'Z', 'A', 'B'}, {}, 0, 0};
+    ZipBuildEntry sharedLib2{"libs/shared.dll", {'M', 'Z', 'S', '2'}, {}, 0, 0};
+    const auto appZip = BuildZipBytes({appDll, sharedLib2});
+
+    // Build replacement fork ZIP with new entryDll ("AppBNew.dll")
+    ZipBuildEntry newAppDll{"AppBNew.dll", {'M', 'Z', 'N', 'W'}, {}, 0, 0};
+    const auto newForkZip = BuildZipBytes({newAppDll});
+
+    MockHttpTransport http;
+    http.routes["https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/official.json"] = {200, R"({"packages":[]})", ""};
+    http.routes["https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/curated.json"] = {
+        200,
+        R"({
+          "packages": [
+            {
+              "manifest": {
+                "schema": "gakuloader-plugin/1",
+                "id": "gaku.depa",
+                "kind": "plugin",
+                "name": "DepA",
+                "links": { "repository": "https://github.com/org/DepA" },
+                "install": { "layout": "plugins-root", "entryDll": "DepA.dll" }
+              },
+              "releases": [{ "version": "1.0.0", "downloadUrl": "https://example.com/DepA.zip" }]
+            },
+            {
+              "manifest": {
+                "schema": "gakuloader-plugin/1",
+                "id": "gaku.appb",
+                "kind": "plugin",
+                "name": "AppB",
+                "dependencies": [{ "id": "gaku.depa", "versionRange": ">=1.0.0", "kind": "required" }],
+                "links": { "repository": "https://github.com/org/AppB" },
+                "install": { "layout": "plugins-root", "entryDll": "AppB.dll" }
+              },
+              "releases": [{ "version": "1.0.0", "downloadUrl": "https://example.com/AppB.zip" }]
+            },
+            {
+              "manifest": {
+                "schema": "gakuloader-plugin/1",
+                "id": "gaku.appb",
+                "kind": "plugin",
+                "name": "AppB Fork",
+                "links": { "repository": "https://github.com/fork/AppB" },
+                "install": { "layout": "plugins-root", "entryDll": "AppBNew.dll" }
+              },
+              "releases": [{ "version": "1.0.0", "downloadUrl": "https://example.com/AppBNew.zip" }]
+            }
+          ]
+        })",
+        ""
+    };
+    http.routes["https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/withdrawn.json"] = {200, R"({"withdrawn":[]})", ""};
+    http.routes["https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/dist/tagged.json"] = {
+        200, R"({"generatedAt":"2099-01-01T00:00:00Z","repositories":[]})", ""
+    };
+    http.routes["https://example.com/DepA.zip"] = {200, std::string(depZip.begin(), depZip.end()), ""};
+    http.routes["https://example.com/AppB.zip"] = {200, std::string(appZip.begin(), appZip.end()), ""};
+    http.routes["https://example.com/AppBNew.zip"] = {200, std::string(newForkZip.begin(), newForkZip.end()), ""};
+
+    WebPanel::HostHooks hooks;
+    hooks.localRoot = localRoot;
+    hooks.dataRoot = dataRoot;
+    hooks.getHostBuildInfo = [&]() {
+        HostBuildSnapshot s;
+        s.loaderVersion = "1.2.0";
+        s.localRoot = Utils::WideToUtf8(localRoot.wstring());
+        s.pluginsRoot = Utils::WideToUtf8(pluginsDir.wstring());
+        return s;
+    };
+
+    WebPanel::Bridge bridge(http, std::move(hooks), true);
+    bridge.HandleMessageForTest(R"({"v":1,"type":"request","id":1,"method":"catalog.refresh","params":{}})");
+
+    // 1. In-plan conflict on libs/shared.dll -> fails and rolls back DepA payloadDir + leaves pending-updates.json absent!
+    std::vector<std::pair<std::string, json>> events;
+    bridge.SetEventSink([](void* ud, const char* evtJson) {
+        auto* ev = static_cast<std::vector<std::pair<std::string, json>>*>(ud);
+        const auto d = json::parse(evtJson);
+        ev->emplace_back(d.value("name", ""), d["payload"]);
+    }, &events);
+    bridge.HandleMessageForTest(
+        R"({"v":1,"type":"request","id":2,"method":"package.install","params":{"packageId":"gaku.appb","repoFullName":"org/AppB"}})");
+    bool sawJobFail = false;
+    for (const auto& [name, payload] : events) {
+        if (name == "job.completed" && payload.value("kind", "") == "package.install") {
+            CHECK(payload["ok"] == false);
+            CHECK(payload["message"].get<std::string>().find("libs/shared.dll") != std::string::npos);
+            sawJobFail = true;
+        }
+    }
+    CHECK(sawJobFail);
+    CHECK(!std::filesystem::exists(localRoot / L"Staging" / L"pending-updates.json"));
+    // Verify DepA's temporary payloadDir was cleaned up on rollback
+    size_t remainingPayloads = 0;
+    if (std::filesystem::exists(localRoot / L"Staging" / L"payloads")) {
+        for (const auto& _ : std::filesystem::directory_iterator(localRoot / L"Staging" / L"payloads")) {
+            (void)_;
+            ++remainingPayloads;
+        }
+    }
+    CHECK(remainingPayloads == 0);
+
+    // 2. Unmanaged file already on disk (plugins/libs/shared.dll) blocks gaku.depa unless confirmReplace=true
+    std::string err;
+    CHECK(Utils::WriteTextAtomic(pluginsDir / L"libs" / L"shared.dll", "unmanaged", err));
+    events.clear();
+    bridge.HandleMessageForTest(
+        R"({"v":1,"type":"request","id":3,"method":"package.install","params":{"packageId":"gaku.depa","repoFullName":"org/DepA"}})");
+    CHECK(!std::filesystem::exists(localRoot / L"Staging" / L"pending-updates.json"));
+
+    events.clear();
+    bridge.HandleMessageForTest(
+        R"({"v":1,"type":"request","id":4,"method":"package.install","params":{"packageId":"gaku.depa","repoFullName":"org/DepA","confirmReplace":true}})");
+    CHECK(std::filesystem::exists(localRoot / L"Staging" / L"pending-updates.json"));
+
+    // 3. Replacing installed fork with different entryDll writes iniPluginCleanup: ["AppB.dll"]!
+    InstallReceipt oldForkRec;
+    oldForkRec.packageId = "gaku.appb";
+    oldForkRec.kind = "plugin";
+    oldForkRec.version = "0.9.0";
+    oldForkRec.originTier = TrustTier::Curated;
+    oldForkRec.originFeedId = "curated";
+    oldForkRec.repoFullName = "org/AppB";
+    oldForkRec.entryDll = "AppB.dll";
+    oldForkRec.ownedFiles = {"plugins/AppB.dll"};
+    CHECK(Catalog::SaveReceipt(dataRoot, oldForkRec, err));
+
+    bridge.HandleMessageForTest(
+        R"({"v":1,"type":"request","id":5,"method":"package.install","params":{"packageId":"gaku.appb","repoFullName":"fork/AppB","confirmReplace":true}})");
+    std::string pendingText;
+    CHECK(Utils::ReadTextFile(localRoot / L"Staging" / L"pending-updates.json", pendingText, err));
+    const json pendingDoc = json::parse(pendingText);
+    bool foundCleanup = false;
+    for (const auto& op : pendingDoc["operations"]) {
+        if (op["packageId"] == "gaku.appb") {
+            CHECK(op["iniPluginCleanup"] == json::array({"AppB.dll"}));
+            CHECK(op["iniPluginEnable"]["dllFilename"] == "AppBNew.dll");
+            foundCleanup = true;
+        }
+    }
+    CHECK(foundCleanup);
+}
+
+void TestPhase1UninstallReverseDepsAndForce() {
+    using namespace GakuMarket;
+
+    const auto root = MakeTempDir("phase1_reverse_deps");
+    const auto localRoot = root / L"GakuLoader";
+    const auto dataRoot = localRoot / L"PluginData" / L"gaku.market";
+    std::filesystem::create_directories(dataRoot / L"receipts");
+    std::filesystem::create_directories(dataRoot / L"manifests");
+
+    std::string err;
+    InstallReceipt libRec;
+    libRec.packageId = "gaku.lib";
+    libRec.kind = "plugin";
+    libRec.version = "1.0.0";
+    libRec.entryDll = "Lib.dll";
+    libRec.ownedFiles = {"plugins/Lib.dll"};
+    CHECK(Catalog::SaveReceipt(dataRoot, libRec, err));
+
+    InstallReceipt appRec;
+    appRec.packageId = "gaku.app";
+    appRec.kind = "plugin";
+    appRec.version = "1.0.0";
+    appRec.entryDll = "App.dll";
+    appRec.ownedFiles = {"plugins/App.dll"};
+    CHECK(Catalog::SaveReceipt(dataRoot, appRec, err));
+
+    CHECK(Utils::WriteTextAtomic(dataRoot / L"manifests" / L"gaku.app.json", R"({
+      "schema": "gakuloader-plugin/1",
+      "id": "gaku.app",
+      "kind": "plugin",
+      "name": "App",
+      "dependencies": [{ "id": "gaku.lib", "versionRange": ">=1.0.0", "kind": "required" }],
+      "install": { "layout": "plugins-root", "entryDll": "App.dll" }
+    })", err));
+
+    MockHttpTransport http;
+    WebPanel::HostHooks hooks;
+    hooks.localRoot = localRoot;
+    hooks.dataRoot = dataRoot;
+    WebPanel::Bridge bridge(http, std::move(hooks), true);
+
+    const auto blocked = json::parse(bridge.HandleMessageForTest(
+        R"({"v":1,"type":"request","id":1,"method":"package.uninstall","params":{"packageId":"gaku.lib"}})"));
+    CHECK(blocked["ok"] == false);
+    CHECK(blocked["error"]["message"].get<std::string>().find("gaku.app") != std::string::npos);
+
+    const auto forced = json::parse(bridge.HandleMessageForTest(
+        R"({"v":1,"type":"request","id":2,"method":"package.uninstall","params":{"packageId":"gaku.lib","force":true}})"));
+    CHECK(forced["ok"] == true);
+}
+
+void TestPhase2RevisionContractAndAbi() {
+    using namespace GakuMarket;
+    using namespace GakuMarket::Catalog;
+
+    // 1. C ABI layout & base-size checks
+    static_assert(GAKU_METADATA_V1_BASE_SIZE == offsetof(GakuPluginMetadataV1, hasRevision),
+                  "GAKU_METADATA_V1_BASE_SIZE mismatch");
+    static_assert(GAKU_PLUGINS_SUMMARY_V1_BASE_SIZE == offsetof(GakuPluginSummaryV1, hasRevision),
+                  "GAKU_PLUGINS_SUMMARY_V1_BASE_SIZE mismatch");
+    static_assert(GAKU_PLUGIN_FILE_ENTRY_V1_BASE_SIZE == offsetof(GakuPluginFileEntryV1, hasRevision),
+                  "GAKU_PLUGIN_FILE_ENTRY_V1_BASE_SIZE mismatch");
+    static_assert(sizeof(GakuPluginMetadataV1) == GAKU_METADATA_V1_BASE_SIZE + 8,
+                  "GakuPluginMetadataV1 tail extension size mismatch");
+    static_assert(sizeof(GakuPluginSummaryV1) == GAKU_PLUGINS_SUMMARY_V1_BASE_SIZE + 8,
+                  "GakuPluginSummaryV1 tail extension size mismatch");
+    static_assert(sizeof(GakuPluginFileEntryV1) == GAKU_PLUGIN_FILE_ENTRY_V1_BASE_SIZE + 8,
+                  "GakuPluginFileEntryV1 tail extension size mismatch");
+
+    // 2. ComparePackageReleaseVersion contract
+    CHECK(ComparePackageReleaseVersion("1.0.0", 1, "1.1.0", 0) < 0);
+    CHECK(ComparePackageReleaseVersion("1.1.0", 0, "1.0.0", 99) > 0);
+    CHECK(ComparePackageReleaseVersion("1.0.0", 1, "1.0.0", 2) < 0);
+    CHECK(ComparePackageReleaseVersion("1.0.0", 2, "1.0.0", 1) > 0);
+    CHECK(ComparePackageReleaseVersion("1.0.0", 2, "1.0.0", 2) == 0);
+    CHECK(ComparePackageReleaseVersion("1.0.0", std::nullopt, "1.0.0", 2) == 0);
+    CHECK(ComparePackageReleaseVersion("1.0.0", 1, "1.0.0", std::nullopt) == 0);
+    CHECK(ComparePackageReleaseVersion("1.0.0", std::nullopt, "1.0.0", std::nullopt) == 0);
+
+    // 3. Revision parsing (missing/null -> nullopt, 0 -> 0) + RunAutoStageOfficial
+    const auto root = MakeTempDir("phase2_revision");
+    const auto localRoot = root / L"GakuLoader";
+    const auto dataRoot = localRoot / L"PluginData" / L"gaku.market";
+    std::filesystem::create_directories(dataRoot / L"receipts");
+
+    std::string err;
+    PluginManifest m0, mNull;
+    CHECK(ParseManifestJsonText(R"({
+      "schema": "gakuloader-plugin/1",
+      "id": "gaku.rev0",
+      "kind": "plugin",
+      "name": "Rev0",
+      "version": "1.0.0",
+      "revision": 0,
+      "install": { "layout": "plugins-root", "entryDll": "Rev0.dll" }
+    })", m0, err));
+    CHECK(m0.revision.has_value() && *m0.revision == 0);
+
+    CHECK(ParseManifestJsonText(R"({
+      "schema": "gakuloader-plugin/1",
+      "id": "gaku.revnull",
+      "kind": "plugin",
+      "name": "RevNull",
+      "version": "1.0.0",
+      "revision": null,
+      "install": { "layout": "plugins-root", "entryDll": "RevNull.dll" }
+    })", mNull, err));
+    CHECK(!mNull.revision.has_value());
+
+    // Auto-stage on same SemVer 1.0.0: rev 1 -> rev 2 stages; nullopt -> rev 2 does NOT stage!
+    ZipBuildEntry dllRev{"OfficialRev.dll", {'M', 'Z', 'R', 'V'}, {}, 0, 0};
+    const auto revZip = BuildZipBytes({dllRev});
+    const std::string revZipSha = Crypto::ComputeSha256Hex(revZip.data(), revZip.size());
+
+    PluginManifest offMan;
+    CHECK(ParseManifestJsonText(R"({
+      "schema": "gakuloader-plugin/1",
+      "id": "gaku.offrev",
+      "kind": "plugin",
+      "name": "Official Rev",
+      "links": { "repository": "https://github.com/Gaku-Mod-Tools/OffRev" },
+      "install": { "layout": "plugins-root", "entryDll": "OfficialRev.dll" }
+    })", offMan, err));
+
+    ProvenanceSource offSrc;
+    offSrc.tier = TrustTier::Official;
+    offSrc.feedId = "official";
+    offSrc.sourceUrl = kOfficialFeedUrl;
+    offSrc.repoFullName = "Gaku-Mod-Tools/OffRev";
+    offSrc.hasRelease = true;
+    ReleaseAssetInfo rel;
+    rel.version = "1.0.0";
+    rel.releaseTag = "v1.0.0-r2";
+    rel.revision = 2u;
+    rel.assetName = "OffRev-1.0.0.zip";
+    rel.downloadUrl = "https://github.com/Gaku-Mod-Tools/OffRev/releases/download/v1.0.0-r2/OffRev-1.0.0.zip";
+    rel.sha256 = revZipSha;
+    offSrc.releases.push_back(rel);
+
+    const auto cat = MergeCatalogSources({{offMan, offSrc}}, {});
+    MockHttpTransport http;
+    http.routes[rel.downloadUrl] = {200, std::string(revZip.begin(), revZip.end()), ""};
+
+    InstallReceipt recUnknownRev;
+    recUnknownRev.packageId = "gaku.offrev";
+    recUnknownRev.kind = "plugin";
+    recUnknownRev.version = "1.0.0";
+    recUnknownRev.revision = std::nullopt;
+    recUnknownRev.originTier = TrustTier::Official;
+    recUnknownRev.originFeedId = "official";
+    recUnknownRev.repoFullName = "Gaku-Mod-Tools/OffRev";
+    recUnknownRev.ownedFiles = {"plugins/OfficialRev.dll"};
+
+    MarketConfig cfg;
+    HostBuildSnapshot host;
+    host.loaderVersion = "1.2.0";
+
+    const auto noLoopRes = Staging::RunAutoStageOfficial(
+        http, cfg, localRoot, dataRoot, cat, {{"gaku.offrev", recUnknownRev}}, host);
+    CHECK(noLoopRes.newlyStaged.empty());
+
+    InstallReceipt recRev1 = recUnknownRev;
+    recRev1.revision = 1u;
+    const auto revUpdateRes = Staging::RunAutoStageOfficial(
+        http, cfg, localRoot, dataRoot, cat, {{"gaku.offrev", recRev1}}, host);
+    CHECK(revUpdateRes.newlyStaged.size() == 1);
+    CHECK(revUpdateRes.newlyStaged[0].targetRevision == 2u);
+
+    const auto hist = LoadAutoStageHistory(dataRoot);
+    CHECK(!hist.empty());
+    CHECK(hist[0].fromRevision == 1u);
+    CHECK(hist[0].toRevision == 2u);
+}
+
+void TestPhase3CompanionComponent() {
+    using namespace GakuMarket;
+    using namespace GakuMarket::Catalog;
+
+    // 1. ValidateManifestObj + MapArchivePathToTarget for kind == "component"
+    PluginManifest compMan;
+    std::string err;
+    CHECK(ParseManifestJsonText(R"({
+      "schema": "gakuloader-plugin/1",
+      "id": "gaku.ffmpeg-comp",
+      "kind": "component",
+      "systemPlugin": true,
+      "name": "FFmpeg Companion",
+      "version": "1.0.0",
+      "revision": 3,
+      "install": { "layout": "plugins-root", "entryDll": "" }
+    })", compMan, err));
+    CHECK(compMan.kind == "component");
+    CHECK(!compMan.systemPlugin); // Forced false!
+
+    PluginManifest badComp;
+    CHECK(!ParseManifestJsonText(R"({
+      "schema": "gakuloader-plugin/1",
+      "id": "gaku.bad-comp",
+      "kind": "component",
+      "name": "Bad Comp",
+      "install": { "layout": "game-root-allowlist", "entryDll": "" }
+    })", badComp, err));
+
+    std::string tRoot, tRel;
+    CHECK(Zip::MapArchivePathToTarget("component", "libs/avcodec-61.dll", tRoot, tRel, err));
+    CHECK(tRoot == "plugins" && tRel == "libs/avcodec-61.dll");
+    CHECK(!Zip::MapArchivePathToTarget("component", "version.dll", tRoot, tRel, err));
+    CHECK(!Zip::MapArchivePathToTarget("component", "GakuLoader/tools/GakuUpdater.exe", tRoot, tRel, err));
+
+    // 2. End-to-end install & uninstall for component via Bridge:
+    //    No GakuPlugin_Query required, NO iniPluginEnable written on install OR uninstall!
+    const auto root = MakeTempDir("phase3_component");
+    const auto localRoot = root / L"GakuLoader";
+    const auto dataRoot = localRoot / L"PluginData" / L"gaku.market";
+    std::filesystem::create_directories(dataRoot / L"receipts");
+
+    ZipBuildEntry codecDll{"libs/avcodec-61.dll", {'M', 'Z', 'A', 'V'}, {}, 0, 0};
+    ZipBuildEntry compDll{"CompHelper.dll", {'M', 'Z', 'C', 'H'}, {}, 0, 0};
+    const auto compZip = BuildZipBytes({codecDll, compDll});
+
+    MockHttpTransport http;
+    http.routes["https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/official.json"] = {200, R"({"packages":[]})", ""};
+    http.routes["https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/curated.json"] = {
+        200,
+        R"({
+          "packages": [{
+            "manifest": {
+              "schema": "gakuloader-plugin/1",
+              "id": "gaku.ffmpeg-comp",
+              "kind": "component",
+              "name": "FFmpeg Companion",
+              "version": "1.0.0",
+              "revision": 3,
+              "links": { "repository": "https://github.com/org/ffmpeg-comp" },
+              "install": { "layout": "plugins-root", "entryDll": "" }
+            },
+            "releases": [{
+              "tag_name": "v1.0.0-r3",
+              "version": "1.0.0",
+              "revision": 3,
+              "assetName": "ffmpeg-comp.zip",
+              "downloadUrl": "https://github.com/org/ffmpeg-comp/releases/download/v1.0.0-r3/ffmpeg-comp.zip"
+            }]
+          }]
+        })",
+        ""
+    };
+    http.routes["https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/withdrawn.json"] = {200, R"({"withdrawn":[]})", ""};
+    http.routes["https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/dist/tagged.json"] = {
+        200, R"({"generatedAt":"2099-01-01T00:00:00Z","repositories":[]})", ""
+    };
+    http.routes["https://github.com/org/ffmpeg-comp/releases/download/v1.0.0-r3/ffmpeg-comp.zip"] = {
+        200, std::string(compZip.begin(), compZip.end()), ""
+    };
+
+    WebPanel::HostHooks hooks;
+    hooks.localRoot = localRoot;
+    hooks.dataRoot = dataRoot;
+    hooks.getHostBuildInfo = []() {
+        HostBuildSnapshot s;
+        s.loaderVersion = "1.2.0";
+        return s;
+    };
+    hooks.getLocalPlugins = []() {
+        // Simulate GakuLoader reporting CompHelper.dll as an auxiliary DLL without pluginId,
+        // and NOT reporting libs/avcodec-61.dll.
+        LocalPluginInfo lp;
+        lp.dllFilename = "CompHelper.dll";
+        lp.isAuxiliary = true;
+        lp.configuredEnabled = false;
+        return std::vector<LocalPluginInfo>{lp};
+    };
+
+    WebPanel::Bridge bridge(http, std::move(hooks), true);
+    bridge.HandleMessageForTest(R"({"v":1,"type":"request","id":1,"method":"catalog.refresh","params":{}})");
+
+    const auto planResp = json::parse(bridge.HandleMessageForTest(
+        R"({"v":1,"type":"request","id":2,"method":"package.planInstall","params":{"packageId":"gaku.ffmpeg-comp"}})"));
+    CHECK(planResp["ok"] == true);
+    CHECK(planResp["result"]["allowed"] == true);
+    CHECK(planResp["result"]["steps"][0]["kind"] == "component");
+    CHECK(planResp["result"]["steps"][0]["targetRevision"] == 3);
+    CHECK(planResp["result"]["steps"][0]["releaseTag"] == "v1.0.0-r3");
+
+    bridge.HandleMessageForTest(
+        R"({"v":1,"type":"request","id":3,"method":"package.install","params":{"packageId":"gaku.ffmpeg-comp"}})");
+    std::string pendingText;
+    CHECK(Utils::ReadTextFile(localRoot / L"Staging" / L"pending-updates.json", pendingText, err));
+    const json installDoc = json::parse(pendingText);
+    CHECK(installDoc["operations"].size() == 1);
+    const auto& instOp = installDoc["operations"][0];
+    CHECK(instOp["kind"] == "component");
+    CHECK(instOp["targetRevision"] == 3);
+    CHECK(!instOp.contains("iniPluginEnable"));
+
+    // Simulate committed receipt and verify BuildSnapshotJson associates localPlugins & receipts cleanly
+    std::string stagedRecText;
+    const auto stagedPayload = localRoot / L"Staging" / L"payloads" / Utils::Utf8ToWide(instOp["payloadDir"].get<std::string>());
+    CHECK(Utils::ReadTextFile(stagedPayload / L"receipt.json", stagedRecText, err));
+    InstallReceipt committedRec;
+    CHECK(ParseReceiptJsonText(stagedRecText, committedRec, err));
+    CHECK(committedRec.revision == 3u);
+    CHECK(committedRec.releaseTag == "v1.0.0-r3");
+    CHECK(committedRec.assetName == "ffmpeg-comp.zip");
+    CHECK(SaveReceipt(dataRoot, committedRec, err));
+
+    const auto snap = json::parse(bridge.HandleMessageForTest(
+        R"({"v":1,"type":"request","id":4,"method":"state.get","params":{}})")).at("result");
+    CHECK(snap["receipts"]["gaku.ffmpeg-comp"]["kind"] == "component");
+    CHECK(snap["receipts"]["gaku.ffmpeg-comp"]["revision"] == 3);
+    CHECK(snap["localPlugins"].size() == 1);
+    CHECK(snap["localPlugins"][0]["isComponent"] == true);
+    CHECK(snap["localPlugins"][0]["associatedPackageId"] == "gaku.ffmpeg-comp");
+    CHECK(snap["localPlugins"][0]["receipt"]["packageId"] == "gaku.ffmpeg-comp");
+
+    // Uninstall component -> NO iniPluginEnable written!
+    const auto uninstResp = json::parse(bridge.HandleMessageForTest(
+        R"({"v":1,"type":"request","id":5,"method":"package.uninstall","params":{"packageId":"gaku.ffmpeg-comp"}})"));
+    CHECK(uninstResp["ok"] == true);
+    CHECK(Utils::ReadTextFile(localRoot / L"Staging" / L"pending-updates.json", pendingText, err));
+    const json uninstDoc = json::parse(pendingText);
+    CHECK(uninstDoc["operations"].size() == 1);
+    CHECK(uninstDoc["operations"][0]["kind"] == "component");
+    CHECK(!uninstDoc["operations"][0].contains("iniPluginEnable"));
+}
+
 } // namespace
 
 int main() {
@@ -1307,6 +2051,12 @@ int main() {
     RUN_TEST(TestBridgeAndStagingEndToEnd);
     RUN_TEST(TestForkIdentityChannelSortingAndReplacement);
     RUN_TEST(TestStartupCatalogCacheAndAsyncMultiLangDetail);
+    RUN_TEST(TestPhase1ManifestThreeStateAndConsistency);
+    RUN_TEST(TestPhase1DependencyBindingAndOriginPinning);
+    RUN_TEST(TestPhase1FullFileOwnershipInPlanConflictsAndRollback);
+    RUN_TEST(TestPhase1UninstallReverseDepsAndForce);
+    RUN_TEST(TestPhase2RevisionContractAndAbi);
+    RUN_TEST(TestPhase3CompanionComponent);
 
     std::cout << "GakuMarket native tests: " << g_passed << " passed, " << g_failed << " failed.\n";
     return g_failed == 0 ? 0 : 1;

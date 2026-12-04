@@ -5,6 +5,8 @@ import type {
   InstallReceipt,
   LocalPluginInfo,
   MarketSnapshot,
+  ReleaseAssetInfo,
+  ReleaseChannel,
   UiLanguage,
 } from '@/protocol'
 
@@ -128,26 +130,190 @@ export function sortCatalogEntries(
   return out
 }
 
-function parseSemVerCore(ver?: string): [number, number, number] | null {
-  if (!ver) return null
-  const clean = ver.trim().replace(/^v/i, '').split(/[+-]/)[0]
-  const parts = clean.split('.')
-  if (parts.length < 2) return null
-  const nums = [Number(parts[0]), Number(parts[1]), Number(parts[2] ?? '0')]
-  if (nums.some((n) => !Number.isInteger(n) || n < 0)) return null
-  return [nums[0], nums[1], nums[2]]
+export interface ParsedSemVer {
+  major: number
+  minor: number
+  patch: number
+  prerelease: string[]
 }
 
-function compareSemVerCore(a: [number, number, number], b: [number, number, number]): number {
-  for (let i = 0; i < 3; i++) {
-    if (a[i] !== b[i]) return a[i] > b[i] ? 1 : -1
+export function normalizeRevision(rev?: number | null): number | null {
+  if (typeof rev === 'number' && Number.isInteger(rev) && rev >= 0) {
+    return rev
+  }
+  return null
+}
+
+export function parseSemVer(ver?: string | null): ParsedSemVer | null {
+  if (!ver) return null
+  const trimmed = ver.trim().replace(/^v/i, '')
+  if (!trimmed) return null
+  const plusIdx = trimmed.indexOf('+')
+  const withoutBuild = plusIdx >= 0 ? trimmed.slice(0, plusIdx) : trimmed
+  const dashIdx = withoutBuild.indexOf('-')
+  const coreStr = dashIdx >= 0 ? withoutBuild.slice(0, dashIdx) : withoutBuild
+  const preStr = dashIdx >= 0 ? withoutBuild.slice(dashIdx + 1) : ''
+  if (dashIdx >= 0 && !preStr) return null
+
+  const parts = coreStr.split('.')
+  if (parts.length < 2 || parts.length > 3) return null
+  const nums = [Number(parts[0]), Number(parts[1]), Number(parts[2] ?? '0')]
+  if (parts.some((p) => !/^\d+$/.test(p)) || nums.some((n) => !Number.isInteger(n) || n < 0)) {
+    return null
+  }
+
+  let prerelease: string[] = []
+  if (preStr) {
+    const preParts = preStr.split('.')
+    if (preParts.some((seg) => !seg || !/^[0-9A-Za-z-]+$/.test(seg))) {
+      return null
+    }
+    prerelease = preParts
+  }
+
+  return {
+    major: nums[0],
+    minor: nums[1],
+    patch: nums[2],
+    prerelease,
+  }
+}
+
+function comparePrereleaseIdent(a: string, b: string): number {
+  const numA = /^\d+$/.test(a)
+  const numB = /^\d+$/.test(b)
+  if (numA && numB) {
+    const va = Number(a)
+    const vb = Number(b)
+    if (va !== vb) return va < vb ? -1 : 1
+    return 0
+  }
+  if (numA !== numB) return numA ? -1 : 1
+  if (a === b) return 0
+  return a < b ? -1 : 1
+}
+
+export function compareParsedSemVer(a: ParsedSemVer, b: ParsedSemVer): number {
+  if (a.major !== b.major) return a.major < b.major ? -1 : 1
+  if (a.minor !== b.minor) return a.minor < b.minor ? -1 : 1
+  if (a.patch !== b.patch) return a.patch < b.patch ? -1 : 1
+
+  const aPre = a.prerelease.length > 0
+  const bPre = b.prerelease.length > 0
+  if (!aPre && !bPre) return 0
+  if (aPre && !bPre) return -1
+  if (!aPre && bPre) return 1
+
+  const len = Math.min(a.prerelease.length, b.prerelease.length)
+  for (let i = 0; i < len; i++) {
+    const cmp = comparePrereleaseIdent(a.prerelease[i], b.prerelease[i])
+    if (cmp !== 0) return cmp
+  }
+  if (a.prerelease.length !== b.prerelease.length) {
+    return a.prerelease.length < b.prerelease.length ? -1 : 1
   }
   return 0
 }
 
+/**
+ * Compares two SemVer strings per SemVer 2.0.0 precedence (ignoring +build and subVersion).
+ * Returns -1 if a < b, 1 if a > b, 0 if equal or unparseable.
+ */
+export function compareSemVer(aVer?: string | null, bVer?: string | null): number {
+  const a = parseSemVer(aVer)
+  const b = parseSemVer(bVer)
+  if (!a || !b) return 0
+  return compareParsedSemVer(a, b)
+}
+
+/**
+ * Compares installed (curVer, curRev) against candidate (candVer, candRev).
+ * Returns -1 when candidate is newer, 1 when candidate is older, and 0 when equal or indeterminate.
+ * When SemVer is equal, revision is compared ONLY if both revisions are explicitly known (0 counts as known; null/undefined is unknown).
+ */
+export function comparePackageVersion(
+  curVer?: string | null,
+  curRev?: number | null,
+  candVer?: string | null,
+  candRev?: number | null,
+): number {
+  if (!curVer || !candVer) return 0
+  const a = parseSemVer(curVer)
+  const b = parseSemVer(candVer)
+  if (a && b) {
+    const sv = compareParsedSemVer(a, b)
+    if (sv !== 0) return sv
+  } else {
+    const cleanA = curVer.trim().replace(/^v/i, '').split('+')[0]
+    const cleanB = candVer.trim().replace(/^v/i, '').split('+')[0]
+    if (cleanA !== cleanB) return 0
+  }
+
+  const r1 = normalizeRevision(curRev)
+  const r2 = normalizeRevision(candRev)
+  if (r1 === null || r2 === null) return 0
+  if (r1 !== r2) return r1 < r2 ? -1 : 1
+  return 0
+}
+
+export interface PackageUpdateCheckInput {
+  sameOrigin: boolean
+  currentVersion?: string | null
+  currentRevision?: number | null
+  candidateVersion?: string | null
+  candidateRevision?: number | null
+}
+
+export function hasPackageUpdate(input: PackageUpdateCheckInput): boolean {
+  if (!input.sameOrigin) return false
+  if (!input.currentVersion || !input.candidateVersion) return false
+  return (
+    comparePackageVersion(
+      input.currentVersion,
+      input.currentRevision,
+      input.candidateVersion,
+      input.candidateRevision,
+    ) < 0
+  )
+}
+
+export function formatVersionWithRevision(
+  ver?: string | null,
+  rev?: number | null,
+  opts?: { showZero?: boolean },
+): string {
+  if (!ver) return ''
+  const clean = ver.trim().replace(/^v/i, '')
+  if (!clean) return ''
+  const normalizedRev = normalizeRevision(rev)
+  if (normalizedRev !== null && (normalizedRev > 0 || (opts?.showZero && normalizedRev === 0))) {
+    return `v${clean} (r${normalizedRev})`
+  }
+  return `v${clean}`
+}
+
+export function selectCandidateRelease(
+  entry: CatalogEntry,
+  channel: ReleaseChannel,
+  pinnedVersion?: string,
+): ReleaseAssetInfo | undefined {
+  if (pinnedVersion) {
+    const matches = entry.releases.filter((r) => r.version === pinnedVersion)
+    if (matches.length === 0) return undefined
+    return matches.reduce((best, r) =>
+      comparePackageVersion(best.version, best.revision, r.version, r.revision) < 0 ? r : best,
+    )
+  }
+  const eligible = entry.releases.filter((r) => channel === 'prerelease' || !r.prerelease)
+  if (eligible.length === 0) return undefined
+  return eligible.reduce((best, r) =>
+    comparePackageVersion(best.version, best.revision, r.version, r.revision) < 0 ? r : best,
+  )
+}
+
 function satisfiesSimpleRange(version: string, range?: string): boolean {
   if (!range || range.trim() === '' || range.trim() === '*') return true
-  const cur = parseSemVerCore(version)
+  const cur = parseSemVer(version)
   if (!cur) return true
   const branches = range.split('||')
   for (const branch of branches) {
@@ -159,9 +325,9 @@ function satisfiesSimpleRange(version: string, range?: string): boolean {
       const m = /^(>=|<=|!=|>|<|=|~|\^)?(.+)$/.exec(tok)
       if (!m) continue
       const op = m[1] || '='
-      const target = parseSemVerCore(m[2])
+      const target = parseSemVer(m[2])
       if (!target) continue
-      const cmp = compareSemVerCore(cur, target)
+      const cmp = compareParsedSemVer(cur, target)
       if (op === '>=' && cmp < 0) ok = false
       else if (op === '<=' && cmp > 0) ok = false
       else if (op === '>' && cmp <= 0) ok = false
@@ -241,6 +407,21 @@ export function resolveEntryCompatibility(
         ? tf(lang, 'compatBasisRegistry', { detail })
         : tf(lang, 'compatBasisManifest', { detail }),
   }
+}
+
+export function findCatalogMatchForReceipt(
+  receipt: InstallReceipt,
+  catalog: CatalogEntry[],
+): CatalogEntry | undefined {
+  if (!receipt.packageId) return undefined
+  const recRepo = normalizeRepoFullName(receipt.repoFullName || receipt.repositoryUrl)
+  if (recRepo) {
+    const exact = catalog.find(
+      (c) => c.id === receipt.packageId && normalizeRepoFullName(c.repoFullName || c.repositoryUrl) === recRepo,
+    )
+    if (exact) return exact
+  }
+  return catalog.find((c) => c.id === receipt.packageId)
 }
 
 export function findCatalogMatchForLocal(

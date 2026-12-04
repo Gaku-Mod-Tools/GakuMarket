@@ -1,10 +1,16 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
 import { MockMarketBridgeClient, setMarketBridge } from './bridge'
 import { Alert, AlertDescription } from './components/ui/alert'
 import { Badge } from './components/ui/badge'
+import {
+  comparePackageVersion,
+  compareSemVer,
+  formatVersionWithRevision,
+  hasPackageUpdate,
+} from './lib/catalogUtils'
 import { cn } from './lib/utils'
 
 describe('GakuMarket UI', () => {
@@ -441,5 +447,363 @@ describe('GakuMarket UI', () => {
     await waitFor(() => {
       expect(screen.getByTestId('readme-fallback-notice')).toBeInTheDocument()
     })
+  })
+
+  it('compares SemVer + revision accurately (null vs 0 vs 1, prerelease, and subVersion ignored)', () => {
+    expect(compareSemVer('0.9.0-beta.1', '0.9.0-beta.2')).toBe(-1)
+    expect(compareSemVer('0.9.0-beta.2', '0.9.0-beta.10')).toBe(-1)
+    expect(compareSemVer('0.9.0-beta.10', '0.9.0')).toBe(-1)
+    expect(compareSemVer('0.2.0+build1', '0.2.0+build2')).toBe(0)
+
+    // Unknown revision on either side never triggers update when SemVer matches
+    expect(comparePackageVersion('0.2.0', null, '0.2.0', 1)).toBe(0)
+    expect(comparePackageVersion('0.2.0', undefined, '0.2.0', 1)).toBe(0)
+    expect(comparePackageVersion('0.2.0', 0, '0.2.0', null)).toBe(0)
+    expect(comparePackageVersion('0.2.0', 0, '0.2.0', undefined)).toBe(0)
+    expect(
+      hasPackageUpdate({
+        sameOrigin: true,
+        currentVersion: '0.2.0',
+        currentRevision: null,
+        candidateVersion: '0.2.0',
+        candidateRevision: 1,
+      }),
+    ).toBe(false)
+
+    // Explicit revision 0 vs 1 triggers update only on same origin
+    expect(comparePackageVersion('0.2.0', 0, '0.2.0', 0)).toBe(0)
+    expect(comparePackageVersion('0.2.0', 0, '0.2.0', 1)).toBe(-1)
+    expect(comparePackageVersion('0.2.0', 1, '0.2.0', 0)).toBe(1)
+    expect(
+      hasPackageUpdate({
+        sameOrigin: true,
+        currentVersion: '0.2.0',
+        currentRevision: 0,
+        candidateVersion: '0.2.0',
+        candidateRevision: 1,
+      }),
+    ).toBe(true)
+    expect(
+      hasPackageUpdate({
+        sameOrigin: false,
+        currentVersion: '0.2.0',
+        currentRevision: 0,
+        candidateVersion: '0.2.0',
+        candidateRevision: 1,
+      }),
+    ).toBe(false)
+
+    // Higher SemVer wins over lower revision; lower SemVer never updates
+    expect(
+      hasPackageUpdate({
+        sameOrigin: true,
+        currentVersion: '0.2.0',
+        currentRevision: 5,
+        candidateVersion: '0.3.0',
+        candidateRevision: 0,
+      }),
+    ).toBe(true)
+    expect(
+      hasPackageUpdate({
+        sameOrigin: true,
+        currentVersion: '0.3.0',
+        currentRevision: 0,
+        candidateVersion: '0.2.0',
+        candidateRevision: 5,
+      }),
+    ).toBe(false)
+
+    expect(formatVersionWithRevision('0.2.0', null)).toBe('v0.2.0')
+    expect(formatVersionWithRevision('0.2.0', 0)).toBe('v0.2.0')
+    expect(formatVersionWithRevision('0.2.0', 0, { showZero: true })).toBe('v0.2.0 (r0)')
+    expect(formatVersionWithRevision('v0.2.0', 1)).toBe('v0.2.0 (r1)')
+  })
+
+  it('handles revision updates for Loader and ignores subVersion or null revision in UI', async () => {
+    const seed = await mockBridge.request('state.get', {})
+    const loaderEntry = seed.catalog.find((c) => c.id === 'gakuloader.core')!
+    const motionEntry = seed.catalog.find((c) => c.id === 'gaku.motion')!
+    const revBridge = new MockMarketBridgeClient({
+      host: {
+        ...seed.host,
+        loaderVersion: '1.3.0',
+      },
+      catalog: [
+        {
+          ...loaderEntry,
+          releases: [
+            {
+              ...loaderEntry.releases[0],
+              version: '1.3.0',
+              revision: 1,
+              releaseTag: 'v1.3.0-r1',
+            },
+          ],
+        },
+        {
+          ...motionEntry,
+          releases: [
+            {
+              ...motionEntry.releases[0],
+              version: '0.8.0',
+              revision: 1,
+            },
+          ],
+        },
+      ],
+      receipts: {
+        'gakuloader.core': {
+          schema: 'gakuloader-receipt/1',
+          packageId: 'gakuloader.core',
+          kind: 'loader',
+          version: '1.3.0',
+          revision: 0,
+          originTier: 'official',
+          originFeedId: 'official',
+          originUrl: loaderEntry.primarySourceUrl,
+          repoFullName: 'Gaku-Mod-Tools/GakuLoader',
+          repositoryUrl: loaderEntry.repositoryUrl,
+          channel: 'stable',
+          pinnedVersion: '',
+          installedAtUtc: '2026-12-01T09:00:00Z',
+          sha256: 'dead00',
+          entryDll: '',
+          auxiliaryDlls: [],
+          ownedFiles: ['version.dll'],
+          autoStaged: false,
+        },
+        'gaku.motion': {
+          ...seed.receipts['gaku.motion'],
+          version: '0.8.0',
+          revision: null,
+        },
+      },
+      localPlugins: [
+        {
+          ...seed.localPlugins.find((x) => x.pluginId === 'gaku.motion')!,
+          version: '0.8.0',
+          revision: null,
+          subVersion: 'hotfix1',
+        },
+      ],
+    })
+    setMarketBridge(revBridge)
+
+    render(<App />)
+    await waitFor(() => {
+      expect(screen.getByTestId('catalog-card-gakuloader.core')).toBeInTheDocument()
+    })
+
+    // DiscoverView: Loader shows revision update; GakuMotion with null receipt revision does NOT show update
+    expect(screen.getByTestId('update-badge-gakuloader.core')).toBeInTheDocument()
+    expect(screen.getByTestId('card-version-gakuloader.core')).toHaveTextContent('v1.3.0 (r1)')
+    expect(screen.queryByTestId('update-badge-gaku.motion')).not.toBeInTheDocument()
+
+    // InstalledView: Loader shows v1.3.0 (r0) -> v1.3.0 (r1); GakuMotion displays subVersion but has no update
+    fireEvent.click(screen.getByTestId('tab-installed'))
+    await waitFor(() => {
+      expect(screen.getByTestId('loader-core-card')).toBeInTheDocument()
+    })
+    expect(screen.getByTestId('loader-core-card')).toHaveTextContent('Loader 版本：v1.3.0 (r0)')
+    expect(screen.getByTestId('loader-update-badge')).toHaveTextContent('有可用更新: v1.3.0 (r1)')
+    expect(screen.getByTestId('stage-loader-update-btn')).not.toBeDisabled()
+    expect(screen.getByTestId('installed-plugins-list')).toHaveTextContent('v0.8.0 (hotfix1)')
+    expect(screen.queryByTestId('installed-update-badge-gaku.motion')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('installed-update-btn-gaku.motion')).not.toBeInTheDocument()
+  })
+
+  it('displays companion components distinctly in Discover, DetailModal, and InstalledView without enable switches', async () => {
+    const requestSpy = vi.spyOn(mockBridge, 'request')
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('catalog-card-gaku.burst-bridge')).toBeInTheDocument()
+    })
+
+    // DiscoverView shows component badge and revision version
+    expect(screen.getByTestId('kind-badge-gaku.burst-bridge')).toHaveTextContent('伴生组件')
+    expect(screen.getByTestId('card-version-gaku.burst-bridge')).toHaveTextContent('v0.2.0 (r1)')
+    expect(screen.getByTestId('update-badge-gaku.burst-bridge')).toHaveTextContent('有可用更新')
+
+    // DetailModal shows component badge
+    fireEvent.click(screen.getByTestId('detail-btn-gaku.burst-bridge'))
+    await waitFor(() => {
+      expect(screen.getByTestId('detail-modal')).toBeInTheDocument()
+    })
+    expect(screen.getByTestId('detail-kind-badge')).toHaveTextContent('伴生组件')
+    expect(screen.getByTestId('detail-version')).toHaveTextContent('v0.2.0 (r1)')
+    fireEvent.click(screen.getByTestId('close-detail-btn'))
+
+    // InstalledView renders GakuBurstBridge in companion components section with no enable/disable switch
+    fireEvent.click(screen.getByTestId('tab-installed'))
+    await waitFor(() => {
+      expect(screen.getByTestId('installed-components-section')).toBeInTheDocument()
+    })
+    const compRow = screen.getByTestId('installed-component-gaku.burst-bridge')
+    expect(within(screen.getByTestId('installed-plugins-list')).queryByText(/GakuBurstBridge/)).not.toBeInTheDocument()
+    expect(within(compRow).getByTestId('installed-component-badge-gaku.burst-bridge')).toHaveTextContent('伴生组件')
+    expect(compRow).toHaveTextContent('v0.2.0 (r0)')
+    expect(within(compRow).getByTestId('installed-update-badge-gaku.burst-bridge')).toHaveTextContent(
+      '有可用更新: v0.2.0 (r1)',
+    )
+    expect(within(compRow).queryByRole('switch')).not.toBeInTheDocument()
+    expect(within(compRow).queryByRole('checkbox')).not.toBeInTheDocument()
+    expect(within(compRow).getByTestId('uninstall-btn-gaku.burst-bridge')).toBeInTheDocument()
+
+    // Component update works independently
+    fireEvent.click(within(compRow).getByTestId('installed-update-btn-gaku.burst-bridge'))
+    await waitFor(() => {
+      expect(requestSpy).toHaveBeenCalledWith('package.install', {
+        packageId: 'gaku.burst-bridge',
+        repoFullName: 'crested-ezios/GakuBurstBridge',
+        channel: 'stable',
+        version: undefined,
+      })
+    })
+  })
+
+  it('shows clear cross-fork replacement, unmanaged overwrite confirmation, and reverse-dependency uninstall error', async () => {
+    const seed = await mockBridge.request('state.get', {})
+    const motionEntry = seed.catalog.find((c) => c.id === 'gaku.motion')!
+    const bridgeEntry = seed.catalog.find((c) => c.id === 'gaku.burst-bridge')!
+    const depBridge = new MockMarketBridgeClient({
+      catalog: [
+        {
+          ...motionEntry,
+          dependencies: [{ id: 'gaku.burst-bridge', versionRange: '>=0.1.0', kind: 'required' }],
+        },
+        {
+          ...motionEntry,
+          entryKey: 'gaku.motion#54yq/gakumotion',
+          repoFullName: '54yq/GakuMotion',
+          maintainers: ['54yq'],
+          repositoryUrl: 'https://github.com/54yq/GakuMotion',
+          upstream: {
+            repositoryUrl: 'https://github.com/Gaku-Mod-Tools/GakuMotion',
+            relationship: 'fork',
+            authors: ['crested-ezios'],
+          },
+          releases: [
+            {
+              ...motionEntry.releases[0],
+              version: '1.0.0',
+            },
+          ],
+        },
+        bridgeEntry,
+        {
+          id: 'manual.plugin',
+          entryKey: 'manual.plugin#dev/manual-plugin',
+          repoFullName: 'dev/manual-plugin',
+          defaultBranch: 'main',
+          kind: 'plugin',
+          systemPlugin: false,
+          name: 'Manual Plugin',
+          localizedNames: { 'zh-CN': '手动安装插件' },
+          summary: 'Manual overwrite test',
+          localizedSummaries: {},
+          authors: ['dev'],
+          maintainers: ['dev'],
+          license: 'MIT',
+          categories: [],
+          tags: [],
+          repositoryUrl: 'https://github.com/dev/manual-plugin',
+          issuesUrl: '',
+          homepageUrl: '',
+          minLoaderVersion: '>=1.1.0',
+          entryDll: 'ManualPlugin.dll',
+          auxiliaryDlls: [],
+          dependencies: [],
+          conflicts: [],
+          primaryTier: 'curated',
+          primaryFeedId: 'curated',
+          primarySourceUrl: 'https://example.com/curated.json',
+          distributionChannel: 'author',
+          reviewStatus: 'reviewed',
+          hasRelease: true,
+          unreviewed: false,
+          withdrawn: { withdrawn: false, reason: '', replacementId: '', severity: 'high' },
+          allSources: [],
+          releases: [
+            {
+              version: '1.0.0',
+              prerelease: false,
+              publishedAtUtc: '2026-12-01T00:00:00Z',
+              downloadUrl: 'https://example.com/manual.zip',
+              assetName: 'ManualPlugin.zip',
+              sha256: 'aaaa',
+              hasSignature: false,
+              releaseNotes: '',
+              sizeBytes: 1000,
+            },
+          ],
+        },
+      ],
+      localPlugins: [
+        ...seed.localPlugins,
+        {
+          dllFilename: 'ManualPlugin.dll',
+          pluginId: 'manual.plugin',
+          name: 'Manual Plugin',
+          version: '0.5.0',
+          subVersion: '',
+          loadState: 6,
+          configuredEnabled: true,
+          isSystemPlugin: false,
+          isAuxiliary: false,
+          hasWebPanel: false,
+          hasImGuiPanel: false,
+          statusReason: '',
+        },
+      ],
+    })
+    setMarketBridge(depBridge)
+
+    render(<App />)
+    await waitFor(() => {
+      expect(screen.getByTestId('catalog-card-gaku.motion#54yq/gakumotion')).toBeInTheDocument()
+    })
+
+    // 1. Cross-fork replacement feedback names conflicting source, target repo, and UserData preservation
+    fireEvent.click(screen.getByTestId('install-btn-gaku.motion#54yq/gakumotion'))
+    await waitFor(() => {
+      expect(screen.getByTestId('confirm-replace-alert')).toBeInTheDocument()
+    })
+    const replaceAlert = screen.getByTestId('confirm-replace-alert')
+    expect(replaceAlert).toHaveTextContent('Gaku-Mod-Tools/GakuMotion')
+    expect(replaceAlert).toHaveTextContent('54yq/GakuMotion')
+    expect(replaceAlert).toHaveTextContent('UserData/')
+    expect(replaceAlert).toHaveTextContent('无法撤销')
+    fireEvent.click(screen.getByTestId('close-detail-btn'))
+
+    // 2. Unmanaged local file overwrite confirmation
+    fireEvent.click(screen.getByTestId('install-btn-manual.plugin'))
+    await waitFor(() => {
+      expect(screen.getByTestId('confirm-overwrite-alert')).toBeInTheDocument()
+    })
+    const overwriteAlert = screen.getByTestId('confirm-overwrite-alert')
+    expect(overwriteAlert).toHaveTextContent('manual.plugin')
+    expect(overwriteAlert).toHaveTextContent('未托管')
+    expect(overwriteAlert).toHaveTextContent('UserData/')
+    fireEvent.click(screen.getByTestId('close-detail-btn'))
+
+    // 3. Reverse-dependency uninstall block shows clear cause & actionable instruction (not file-lock message)
+    fireEvent.click(screen.getByTestId('tab-installed'))
+    await waitFor(() => {
+      expect(screen.getByTestId('uninstall-btn-gaku.burst-bridge')).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByTestId('uninstall-btn-gaku.burst-bridge'))
+    await waitFor(() => {
+      expect(screen.getByTestId('confirm-uninstall-btn')).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByTestId('confirm-uninstall-btn'))
+    await waitFor(() => {
+      expect(screen.getByTestId('action-notice')).toBeInTheDocument()
+    })
+    const notice = screen.getByTestId('action-notice')
+    expect(notice).toHaveTextContent('gaku.burst-bridge')
+    expect(notice).toHaveTextContent('gaku.motion')
+    expect(notice).toHaveTextContent('先卸载依赖此项的插件或组件')
+    expect(notice).not.toHaveTextContent('未被占用')
   })
 })

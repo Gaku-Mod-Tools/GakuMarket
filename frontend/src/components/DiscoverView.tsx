@@ -16,10 +16,14 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { pickLocalizedText, t } from '@/i18n'
 import {
+  compareSemVer,
   formatCardVersion,
+  formatVersionWithRevision,
   getEntryKey,
   getMaintainerDisplay,
+  hasPackageUpdate,
   matchesInstalledReceipt,
+  selectCandidateRelease,
   sortCatalogEntries,
 } from '@/lib/catalogUtils'
 import type { CatalogEntry, CatalogSortMode, DistributionChannel, MarketSnapshot } from '@/protocol'
@@ -183,14 +187,43 @@ export function DiscoverView({ snapshot }: { snapshot: MarketSnapshot }) {
           const testIdSuffix = hasDupId ? entryKey : entry.id
 
           const receipt = snapshot.receipts[entry.id]
-          const isSameRepoInstalled = entry.id === 'gakuloader.core' || matchesInstalledReceipt(entry, receipt)
+          const isSameRepoInstalled =
+            entry.id === 'gakuloader.core'
+              ? !receipt || matchesInstalledReceipt(entry, receipt)
+              : matchesInstalledReceipt(entry, receipt)
           const hasConflictingInstall = Boolean(receipt && !matchesInstalledReceipt(entry, receipt))
+          const pref = snapshot.packagePrefs[entry.id]
+          const channel = pref?.channel ?? snapshot.settings.defaultChannel
+          const candidateRelease = selectCandidateRelease(entry, channel, pref?.pinnedVersion)
           const installedVersion = entry.id === 'gakuloader.core' ? snapshot.host.loaderVersion : receipt?.version
-          const rawLatestVersion = entry.releases[0]?.version
+          const installedRevision =
+            entry.id === 'gakuloader.core'
+              ? receipt?.version === snapshot.host.loaderVersion
+                ? receipt?.revision
+                : undefined
+              : receipt?.revision
+          const hasUpdate = hasPackageUpdate({
+            sameOrigin: isSameRepoInstalled,
+            currentVersion: installedVersion,
+            currentRevision: installedRevision,
+            candidateVersion: candidateRelease?.version,
+            candidateRevision: candidateRelease?.revision,
+          })
+          const isForkEntry = entry.upstream?.relationship?.toLowerCase() === 'fork'
           const displayVersion = formatCardVersion(entry, snapshot.catalog)
-          const hasUpdate = Boolean(
-            isSameRepoInstalled && rawLatestVersion && installedVersion && rawLatestVersion !== installedVersion,
+          const showRevZero = Boolean(
+            hasUpdate &&
+              candidateRelease &&
+              installedVersion &&
+              compareSemVer(installedVersion, candidateRelease.version) === 0,
           )
+          const versionLabel = displayVersion
+            ? isForkEntry
+              ? `v${displayVersion}`
+              : formatVersionWithRevision(displayVersion, candidateRelease?.revision ?? entry.revision, {
+                  showZero: showRevZero,
+                })
+            : ''
           const staged = snapshot.stagedOperations.some((s) => s.packageId === entry.id)
           const displayName = pickLocalizedText(entry.name, entry.localizedNames, lang)
           const displaySummary = pickLocalizedText(entry.summary, entry.localizedSummaries, lang)
@@ -231,6 +264,11 @@ export function DiscoverView({ snapshot }: { snapshot: MarketSnapshot }) {
                           lang={lang}
                           testIdSuffix={testIdSuffix}
                         />
+                        {entry.kind === 'component' && (
+                          <Badge variant="secondary" data-testid={`kind-badge-${testIdSuffix}`}>
+                            {t(lang, 'componentBadge')}
+                          </Badge>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -272,12 +310,12 @@ export function DiscoverView({ snapshot }: { snapshot: MarketSnapshot }) {
 
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {displayVersion && (
+                  {versionLabel && (
                     <span
                       className="font-mono text-gaku-micro tabular-nums text-muted-foreground"
                       data-testid={`card-version-${testIdSuffix}`}
                     >
-                      v{displayVersion}
+                      {versionLabel}
                     </span>
                   )}
                   {hasUpdate && !(staged && isSameRepoInstalled) && (

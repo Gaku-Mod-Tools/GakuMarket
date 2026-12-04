@@ -33,9 +33,15 @@ std::string MakeError(uint64_t id, const std::string& code, const std::string& m
     return env.dump();
 }
 
+json OptionalRevisionToJson(const std::optional<uint32_t>& rev) {
+    return rev.has_value() ? json(*rev) : json(nullptr);
+}
+
 json SerializeRelease(const ReleaseAssetInfo& r) {
     return {
         {"version", r.version},
+        {"releaseTag", r.releaseTag},
+        {"revision", OptionalRevisionToJson(r.revision)},
         {"prerelease", r.prerelease},
         {"publishedAtUtc", r.publishedAtUtc},
         {"downloadUrl", r.downloadUrl},
@@ -66,6 +72,7 @@ json SerializeCatalogEntry(const CatalogEntry& e, bool includeDocs, const Market
     j["localizedSummaries"] = e.manifest.localizedSummaries;
     j["localizedReadmes"] = e.manifest.localizedReadmes;
     j["version"] = e.manifest.version;
+    j["revision"] = OptionalRevisionToJson(e.manifest.revision);
     j["icon"] = e.manifest.icon;
     j["iconDark"] = e.manifest.iconDark;
     j["iconUrl"] = rewriteIcon(e.iconUrl);
@@ -191,6 +198,9 @@ json SerializeReceipt(const InstallReceipt& r) {
         {"packageId", r.packageId},
         {"kind", r.kind},
         {"version", r.version},
+        {"revision", OptionalRevisionToJson(r.revision)},
+        {"releaseTag", r.releaseTag},
+        {"assetName", r.assetName},
         {"originTier", TrustTierToString(r.originTier)},
         {"originFeedId", r.originFeedId},
         {"originUrl", r.originUrl},
@@ -215,6 +225,8 @@ json SerializePlan(const InstallPlan& p) {
             {"name", s.name},
             {"kind", s.kind},
             {"targetVersion", s.targetVersion},
+            {"targetRevision", OptionalRevisionToJson(s.targetRevision)},
+            {"releaseTag", s.releaseTag},
             {"tier", TrustTierToString(s.tier)},
             {"feedId", s.feedId},
             {"repoFullName", s.repoFullName},
@@ -272,7 +284,6 @@ Bridge::Bridge(Network::IHttpTransport& transport, HostHooks hooks, bool syncWor
         auto seeds = Catalog::BuildOfficialSeedItems();
         catalog_ = Catalog::MergeCatalogSources(seeds, {});
     }
-    Catalog::SyncCatalogManifests(hooks_.dataRoot, catalog_);
 
     if (!syncWorkerForTest_) {
         StartWorkerIfNeeded();
@@ -602,6 +613,7 @@ std::string Bridge::BuildSnapshotJson() {
             {"name", lp.name},
             {"version", lp.version},
             {"subVersion", lp.subVersion},
+            {"revision", OptionalRevisionToJson(lp.revision)},
             {"loadState", lp.loadState},
             {"configuredEnabled", lp.configuredEnabled},
             {"isSystemPlugin", lp.isSystemPlugin},
@@ -610,10 +622,46 @@ std::string Bridge::BuildSnapshotJson() {
             {"hasImGuiPanel", lp.hasImGuiPanel},
             {"statusReason", lp.statusReason}
         };
-        if (auto rit = receipts_.find(lp.pluginId); rit != receipts_.end()) {
-            lpObj["receipt"] = SerializeReceipt(rit->second);
+        const InstallReceipt* matchedRec = nullptr;
+        if (!lp.pluginId.empty()) {
+            if (auto rit = receipts_.find(lp.pluginId); rit != receipts_.end()) {
+                matchedRec = &rit->second;
+            }
+        }
+        if (!matchedRec && !lp.dllFilename.empty()) {
+            const std::string pluginOwnedPath = "plugins/" + lp.dllFilename;
+            for (const auto& [rid, rec] : receipts_) {
+                (void)rid;
+                if (!rec.entryDll.empty() && Utils::IEqualsAscii(rec.entryDll, lp.dllFilename)) {
+                    matchedRec = &rec;
+                    break;
+                }
+                for (const auto& aux : rec.auxiliaryDlls) {
+                    if (Utils::IEqualsAscii(aux, lp.dllFilename)) {
+                        matchedRec = &rec;
+                        break;
+                    }
+                }
+                if (matchedRec) break;
+                for (const auto& owned : rec.ownedFiles) {
+                    if (Utils::IEqualsAscii(owned, pluginOwnedPath)) {
+                        matchedRec = &rec;
+                        break;
+                    }
+                }
+                if (matchedRec) break;
+            }
+        }
+        if (matchedRec) {
+            lpObj["receipt"] = SerializeReceipt(*matchedRec);
+            lpObj["associatedPackageId"] = matchedRec->packageId;
+            lpObj["packageKind"] = matchedRec->kind;
+            lpObj["isComponent"] = (matchedRec->kind == "component");
         } else if (lp.receipt.has_value()) {
             lpObj["receipt"] = SerializeReceipt(*lp.receipt);
+            lpObj["associatedPackageId"] = lp.receipt->packageId;
+            lpObj["packageKind"] = lp.receipt->kind;
+            lpObj["isComponent"] = (lp.receipt->kind == "component");
         }
         localArr.push_back(std::move(lpObj));
     }
@@ -626,6 +674,7 @@ std::string Bridge::BuildSnapshotJson() {
             {"kind", s.kind},
             {"action", s.action},
             {"targetVersion", s.targetVersion},
+            {"targetRevision", OptionalRevisionToJson(s.targetRevision)},
             {"requiresCoreUpdater", s.requiresCoreUpdater},
             {"verifyOfficialSignature", s.verifyOfficialSignature},
             {"fileCount", s.fileCount}
@@ -661,6 +710,8 @@ std::string Bridge::BuildSnapshotJson() {
             {"packageId", h.packageId},
             {"fromVersion", h.fromVersion},
             {"toVersion", h.toVersion},
+            {"fromRevision", OptionalRevisionToJson(h.fromRevision)},
+            {"toRevision", OptionalRevisionToJson(h.toRevision)},
             {"timestampUtc", h.timestampUtc},
             {"status", h.status},
             {"detail", h.detail}
@@ -1008,16 +1059,25 @@ CmdResult Bridge::Dispatch(const std::string& method, const std::string& paramsJ
         std::optional<ReleaseChannel> chOverride;
         if (!chStr.empty()) chOverride = ChannelFromString(chStr);
         const bool confirmSwitch = params.value("confirmOriginSwitch", false);
-        const bool confirmReplace = params.value("confirmReplace", false);
+        const bool confirmReplace = params.value("confirmReplace", false) || params.value("confirmOverwrite", false);
         const std::string feedId = params.value("feedId", "");
 
         HostBuildSnapshot hostInfo = hooks_.getHostBuildInfo ? hooks_.getHostBuildInfo() : HostBuildSnapshot{};
         std::vector<LocalPluginInfo> localPlugins = hooks_.getLocalPlugins ? hooks_.getLocalPlugins() : std::vector<LocalPluginInfo>{};
-        std::lock_guard<std::mutex> lock(stateMutex_);
-        receipts_ = Catalog::LoadAllReceipts(hooks_.dataRoot);
+        MarketConfig cfgCopy;
+        std::vector<CatalogEntry> catCopy;
+        std::map<std::string, InstallReceipt> recCopy;
+        {
+            std::lock_guard<std::mutex> lock(stateMutex_);
+            cfgCopy = config_;
+            catCopy = catalog_;
+            receipts_ = Catalog::LoadAllReceipts(hooks_.dataRoot);
+            recCopy = receipts_;
+        }
         const InstallPlan plan = Catalog::ResolveInstallPlan(
-            pkgId, catalog_, receipts_, localPlugins, hostInfo, config_,
-            reqVer, chOverride, confirmSwitch, feedId, repoFullName, confirmReplace);
+            pkgId, catCopy, recCopy, localPlugins, hostInfo, cfgCopy,
+            reqVer, chOverride, confirmSwitch, feedId, repoFullName, confirmReplace,
+            &transport_, hooks_.dataRoot);
         return CmdResult::Ok(SerializePlan(plan).dump());
     }
     if (method == "package.install") {
@@ -1029,7 +1089,7 @@ CmdResult Bridge::Dispatch(const std::string& method, const std::string& paramsJ
         std::optional<ReleaseChannel> chOverride;
         if (!chStr.empty()) chOverride = ChannelFromString(chStr);
         const bool confirmSwitch = params.value("confirmOriginSwitch", false);
-        const bool confirmReplace = params.value("confirmReplace", false);
+        const bool confirmReplace = params.value("confirmReplace", false) || params.value("confirmOverwrite", false);
         const std::string feedId = params.value("feedId", "");
 
         static std::atomic<uint64_t> jobSeq{1};
@@ -1050,14 +1110,39 @@ CmdResult Bridge::Dispatch(const std::string& method, const std::string& paramsJ
 
                 const InstallPlan plan = Catalog::ResolveInstallPlan(
                     pkgId, catCopy, recCopy, localPlugins, hostInfo, cfgCopy,
-                    reqVer, chOverride, confirmSwitch, feedId, repoFullName, confirmReplace);
+                    reqVer, chOverride, confirmSwitch, feedId, repoFullName, confirmReplace,
+                    &transport_, hooks_.dataRoot);
                 if (!plan.allowed) {
                     outOk = false;
                     outMsg = plan.blockReason;
                     return;
                 }
 
-                size_t stagedCount = 0;
+                std::vector<Staging::PreparedStagedOp> preparedOps;
+                std::map<std::string, std::string> plannedOwnedLower;
+
+                auto findReleaseForStep = [](const std::vector<ReleaseAssetInfo>& rels,
+                                             const PlannedInstallStep& step) -> std::optional<ReleaseAssetInfo> {
+                    for (const auto& r : rels) {
+                        if (r.version == step.targetVersion &&
+                            r.revision == step.targetRevision &&
+                            (step.releaseTag.empty() || r.releaseTag == step.releaseTag)) {
+                            return r;
+                        }
+                    }
+                    for (const auto& r : rels) {
+                        if (r.version == step.targetVersion && r.revision == step.targetRevision) {
+                            return r;
+                        }
+                    }
+                    for (const auto& r : rels) {
+                        if (r.version == step.targetVersion) {
+                            return r;
+                        }
+                    }
+                    return std::nullopt;
+                };
+
                 for (const auto& step : plan.steps) {
                     const CatalogEntry* entryPtr = nullptr;
                     for (const auto& e : catCopy) {
@@ -1076,6 +1161,7 @@ CmdResult Bridge::Dispatch(const std::string& method, const std::string& paramsJ
                         }
                     }
                     if (!entryPtr) {
+                        Staging::CleanupPreparedStagedOps(preparedOps);
                         outOk = false;
                         outMsg = "Catalog entry disappeared: " + step.packageId;
                         return;
@@ -1089,27 +1175,18 @@ CmdResult Bridge::Dispatch(const std::string& method, const std::string& paramsJ
                     }
                     if (!srcPtr && !entryPtr->allSources.empty()) srcPtr = &entryPtr->allSources.front();
                     if (!srcPtr) {
+                        Staging::CleanupPreparedStagedOps(preparedOps);
                         outOk = false;
                         outMsg = "No source found for " + step.packageId;
                         return;
                     }
 
-                    std::optional<ReleaseAssetInfo> chosenRel;
-                    for (const auto& r : srcPtr->releases) {
-                        if (r.version == step.targetVersion) {
-                            chosenRel = r;
-                            break;
-                        }
+                    std::optional<ReleaseAssetInfo> chosenRel = findReleaseForStep(srcPtr->releases, step);
+                    if (!chosenRel.has_value()) {
+                        chosenRel = findReleaseForStep(entryPtr->releases, step);
                     }
                     if (!chosenRel.has_value()) {
-                        for (const auto& r : entryPtr->releases) {
-                            if (r.version == step.targetVersion) {
-                                chosenRel = r;
-                                break;
-                            }
-                        }
-                    }
-                    if (!chosenRel.has_value()) {
+                        Staging::CleanupPreparedStagedOps(preparedOps);
                         outOk = false;
                         outMsg = "Release " + step.targetVersion + " not found for " + step.packageId;
                         return;
@@ -1120,18 +1197,32 @@ CmdResult Bridge::Dispatch(const std::string& method, const std::string& paramsJ
                         existingRec = rit->second;
                     }
 
-                    Staging::StagedOpSummary stagedOp;
+                    Staging::PreparedStagedOp prep;
                     std::string stageErr;
-                    if (!Staging::StagePackageInstallOrUpdate(
-                            transport_, cfgCopy, hooks_.localRoot, hooks_.dataRoot,
-                            *entryPtr, *srcPtr, *chosenRel, existingRec, false, stagedOp, stageErr)) {
+                    if (!Staging::PreparePackageInstallOrUpdate(
+                            transport_, cfgCopy, hooks_.localRoot, hooks_.dataRoot, hostInfo,
+                            *entryPtr, *srcPtr, *chosenRel, existingRec, recCopy, localPlugins,
+                            plannedOwnedLower, confirmReplace, false, prep, stageErr)) {
+                        Staging::CleanupPreparedStagedOps(preparedOps);
                         outOk = false;
                         outMsg = "Failed staging " + step.packageId + ": " + stageErr;
                         return;
                     }
-                    ++stagedCount;
+                    for (const auto& owned : prep.ownedFiles) {
+                        plannedOwnedLower[Utils::ToLowerAscii(owned)] = step.packageId;
+                    }
+                    preparedOps.push_back(std::move(prep));
                 }
 
+                std::string commitErr;
+                if (!Staging::CommitPreparedStagedOps(hooks_.localRoot, preparedOps, commitErr)) {
+                    Staging::CleanupPreparedStagedOps(preparedOps);
+                    outOk = false;
+                    outMsg = "Failed committing staged plan: " + commitErr;
+                    return;
+                }
+
+                const size_t stagedCount = preparedOps.size();
                 {
                     std::lock_guard<std::mutex> lock(stateMutex_);
                     RefreshHostBannerLocked();
@@ -1145,7 +1236,9 @@ CmdResult Bridge::Dispatch(const std::string& method, const std::string& paramsJ
         const std::string pkgId = params.value("packageId", "");
         if (pkgId.empty()) return CmdResult::Err("invalid_params", "packageId is required");
         const std::string fallbackDll = params.value("dllFilename", "");
+        const bool force = params.value("force", false);
 
+        std::vector<LocalPluginInfo> localPlugins = hooks_.getLocalPlugins ? hooks_.getLocalPlugins() : std::vector<LocalPluginInfo>{};
         std::lock_guard<std::mutex> lock(stateMutex_);
         receipts_ = Catalog::LoadAllReceipts(hooks_.dataRoot);
         std::optional<InstallReceipt> rec;
@@ -1153,7 +1246,9 @@ CmdResult Bridge::Dispatch(const std::string& method, const std::string& paramsJ
 
         Staging::StagedOpSummary staged;
         std::string err;
-        if (!Staging::StagePackageUninstall(hooks_.localRoot, pkgId, rec, fallbackDll, staged, err)) {
+        if (!Staging::StagePackageUninstall(
+                hooks_.localRoot, pkgId, rec, fallbackDll, staged, err,
+                hooks_.dataRoot, receipts_, catalog_, localPlugins, force)) {
             return CmdResult::Err("failed", err);
         }
         RefreshHostBannerLocked();

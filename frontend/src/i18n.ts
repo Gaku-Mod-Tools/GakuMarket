@@ -43,6 +43,8 @@ const STRINGS = {
     noReleaseBadge: '暂无可用 Release',
     noReleaseTooltip: '仓库包含有效插件清单，但尚未发布可下载的 Release 资产。',
     systemPluginBadge: '系统插件',
+    componentBadge: '伴生组件',
+    installedComponentsTitle: '伴生组件',
     installedBadge: '已安装',
     updateAvailableBadge: '有可用更新',
     stagedBadge: '已暂存',
@@ -52,6 +54,9 @@ const STRINGS = {
     updateBtn: '更新',
     replaceBtn: '替换',
     replaceInstalledBtn: '替换现有插件',
+    confirmOverwriteBtn: '覆盖并安装',
+    fileOwnershipConflictTitle: '文件归属冲突，无法安装',
+    fileOwnershipConflictHint: '请先卸载占用以下文件的插件或手动移除冲突文件后重试。',
     uninstallBtn: '卸载',
     confirmUninstallDesc:
       '将暂存移除该插件登记的文件，并在下次退出或重启游戏时生效。Configs/、PluginData/ 与 UserData/ 中的用户数据会保留。应用后无法撤销。',
@@ -179,6 +184,8 @@ const STRINGS = {
     noReleaseBadge: '暫無可用 Release',
     noReleaseTooltip: '儲存庫包含有效插件清單，但尚未發布可下載的 Release 資產。',
     systemPluginBadge: '系統插件',
+    componentBadge: '伴生元件',
+    installedComponentsTitle: '伴生元件',
     installedBadge: '已安裝',
     updateAvailableBadge: '有可用更新',
     stagedBadge: '已暫存',
@@ -188,6 +195,9 @@ const STRINGS = {
     updateBtn: '更新',
     replaceBtn: '替換',
     replaceInstalledBtn: '替換現有插件',
+    confirmOverwriteBtn: '覆寫並安裝',
+    fileOwnershipConflictTitle: '檔案歸屬衝突，無法安裝',
+    fileOwnershipConflictHint: '請先解除安裝佔用以下檔案的外掛或手動移除衝突檔案後重試。',
     uninstallBtn: '解除安裝',
     confirmUninstallDesc:
       '將暫存移除該插件登記的檔案，並於下次退出或重啟遊戲時生效。Configs/、PluginData/ 與 UserData/ 中的使用者資料會保留。套用後無法復原。',
@@ -315,6 +325,8 @@ const STRINGS = {
     noReleaseBadge: 'No release yet',
     noReleaseTooltip: 'Valid plugin manifest found, but no downloadable release asset exists yet.',
     systemPluginBadge: 'System plugin',
+    componentBadge: 'Component',
+    installedComponentsTitle: 'Companion components',
     installedBadge: 'Installed',
     updateAvailableBadge: 'Update available',
     stagedBadge: 'Staged',
@@ -324,6 +336,9 @@ const STRINGS = {
     updateBtn: 'Update',
     replaceBtn: 'Replace',
     replaceInstalledBtn: 'Replace existing',
+    confirmOverwriteBtn: 'Overwrite & install',
+    fileOwnershipConflictTitle: 'File ownership conflict',
+    fileOwnershipConflictHint: 'Uninstall the owning package or remove the conflicting files below, then retry.',
     uninstallBtn: 'Uninstall',
     confirmUninstallDesc:
       'Stages removal of files owned by this package for the next exit or restart. Configs/, PluginData/, and UserData/ are preserved. This cannot be undone once applied.',
@@ -451,6 +466,8 @@ const STRINGS = {
     noReleaseBadge: 'リリース未公開',
     noReleaseTooltip: '有効なプラグインマニフェストは存在しますが、ダウンロード可能な Release がありません。',
     systemPluginBadge: 'システムプラグイン',
+    componentBadge: 'コンポーネント',
+    installedComponentsTitle: 'コンポーネント',
     installedBadge: '導入済み',
     updateAvailableBadge: '更新あり',
     stagedBadge: 'ステージ済み',
@@ -460,6 +477,9 @@ const STRINGS = {
     updateBtn: '更新',
     replaceBtn: '置き換え',
     replaceInstalledBtn: '既存を置き換え',
+    confirmOverwriteBtn: '上書きしてインストール',
+    fileOwnershipConflictTitle: 'ファイル所有権の競合',
+    fileOwnershipConflictHint: '以下のファイルを所有するパッケージをアンインストールするか競合ファイルを削除して再試行してください。',
     uninstallBtn: 'アンインストール',
     confirmUninstallDesc:
       'このプラグインが管理するファイルの削除をステージし、終了または再起動時に適用します。Configs/、PluginData/、UserData/ のデータは保持されます。適用後は元に戻せません。',
@@ -566,6 +586,9 @@ type TemplateKey =
   | 'errPlanInstall'
   | 'errExecuteInstall'
   | 'errUninstall'
+  | 'errUninstallBlockedByDependents'
+  | 'confirmCrossForkReplaceDesc'
+  | 'confirmLocalOverwriteDesc'
   | 'errSetEnabled'
   | 'errSetPreferences'
   | 'errSwitchOrigin'
@@ -604,7 +627,13 @@ const TEMPLATES: Record<UiLanguage, Record<TemplateKey, (vars: Record<string, st
     errOpenDetail: ({ detail }) => `加载插件详情失败：${detail}。请刷新目录后重试。`,
     errPlanInstall: ({ detail }) => `生成安装计划失败：${detail}。请检查依赖与来源设置。`,
     errExecuteInstall: ({ detail }) => `下载或暂存失败：${detail}。请检查网络、代理或磁盘空间后重试。`,
-    errUninstall: ({ detail }) => `暂存卸载失败：${detail}。请确认相关文件未被占用后重试。`,
+    errUninstall: ({ id, detail }) => `卸载「${id}」失败：${detail}。请确认相关文件未被占用后重试。`,
+    errUninstallBlockedByDependents: ({ id, detail }) =>
+      `无法卸载「${id}」：${detail}。请先卸载依赖此项的插件或组件后重试。`,
+    confirmCrossForkReplaceDesc: ({ pkg, oldRepo, oldVer, newRepo }) =>
+      `将用 ${newRepo} 替换已安装的 ${pkg}（当前来自 ${oldRepo}${oldVer ? ` ${oldVer}` : ''}）。原托管文件会被移除，Configs/、PluginData/ 与 UserData/ 中的用户数据会保留。应用后无法撤销。`,
+    confirmLocalOverwriteDesc: ({ pkg, ver }) =>
+      `检测到未纳入插件市场管理的本地文件（${pkg}${ver ? ` ${ver}` : ''}）。继续将覆盖这些未托管文件并转为托管安装，Configs/、PluginData/ 与 UserData/ 中的用户数据会保留。覆盖后无法恢复原文件。`,
     errSetEnabled: ({ detail }) => `切换插件启用状态失败：${detail}。请重试或检查配置文件权限。`,
     errSetPreferences: ({ detail }) => `保存版本偏好失败：${detail}。请重试。`,
     errSwitchOrigin: ({ detail }) => `切换锁定来源失败：${detail}。请刷新目录后重试。`,
@@ -643,7 +672,13 @@ const TEMPLATES: Record<UiLanguage, Record<TemplateKey, (vars: Record<string, st
     errOpenDetail: ({ detail }) => `載入插件詳情失敗：${detail}。請重新整理目錄後重試。`,
     errPlanInstall: ({ detail }) => `產生安裝計畫失敗：${detail}。請檢查相依與來源設定。`,
     errExecuteInstall: ({ detail }) => `下載或暫存失敗：${detail}。請檢查網路、代理或磁碟空間後重試。`,
-    errUninstall: ({ detail }) => `暫存解除安裝失敗：${detail}。請確認相關檔案未被佔用後重試。`,
+    errUninstall: ({ id, detail }) => `解除安裝「${id}」失敗：${detail}。請確認相關檔案未被佔用後重試。`,
+    errUninstallBlockedByDependents: ({ id, detail }) =>
+      `無法解除安裝「${id}」：${detail}。請先解除安裝相依此項的外掛或元件後重試。`,
+    confirmCrossForkReplaceDesc: ({ pkg, oldRepo, oldVer, newRepo }) =>
+      `將以 ${newRepo} 替換已安裝的 ${pkg}（目前來自 ${oldRepo}${oldVer ? ` ${oldVer}` : ''}）。原受管檔案將被移除，Configs/、PluginData/ 與 UserData/ 中的使用者資料會保留。套用後無法復原。`,
+    confirmLocalOverwriteDesc: ({ pkg, ver }) =>
+      `偵測到未納入插件市場管理的本機檔案（${pkg}${ver ? ` ${ver}` : ''}）。繼續將覆寫這些未受管檔案並轉為受管安裝，Configs/、PluginData/ 與 UserData/ 中的使用者資料會保留。覆寫後無法復原原檔案。`,
     errSetEnabled: ({ detail }) => `切換插件啟用狀態失敗：${detail}。請重試或檢查設定檔權限。`,
     errSetPreferences: ({ detail }) => `儲存版本偏好失敗：${detail}。請重試。`,
     errSwitchOrigin: ({ detail }) => `切換鎖定來源失敗：${detail}。請重新整理目錄後重試。`,
@@ -684,7 +719,13 @@ const TEMPLATES: Record<UiLanguage, Record<TemplateKey, (vars: Record<string, st
     errOpenDetail: ({ detail }) => `Failed to load details: ${detail}. Refresh the catalog and retry.`,
     errPlanInstall: ({ detail }) => `Failed to plan install: ${detail}. Check dependencies and source settings.`,
     errExecuteInstall: ({ detail }) => `Install failed: ${detail}. Check network, proxy, or disk space and retry.`,
-    errUninstall: ({ detail }) => `Uninstall failed: ${detail}. Ensure files are not locked and retry.`,
+    errUninstall: ({ id, detail }) => `Failed to uninstall "${id}": ${detail}. Ensure files are not locked and retry.`,
+    errUninstallBlockedByDependents: ({ id, detail }) =>
+      `Cannot uninstall "${id}": ${detail}. Uninstall the dependent package(s) first and retry.`,
+    confirmCrossForkReplaceDesc: ({ pkg, oldRepo, oldVer, newRepo }) =>
+      `Replaces installed ${pkg} (from ${oldRepo}${oldVer ? ` ${oldVer}` : ''}) with ${newRepo}. Previously owned files will be removed while Configs/, PluginData/, and UserData/ are preserved. Cannot be undone once applied.`,
+    confirmLocalOverwriteDesc: ({ pkg, ver }) =>
+      `Detected unmanaged local files for ${pkg}${ver ? ` (${ver})` : ''}. Continuing overwrites those files and registers them under receipt management while preserving Configs/, PluginData/, and UserData/. Original files cannot be restored.`,
     errSetEnabled: ({ detail }) => `Failed to update plugin state: ${detail}. Retry or check config permissions.`,
     errSetPreferences: ({ detail }) => `Failed to save package preferences: ${detail}. Retry.`,
     errSwitchOrigin: ({ detail }) => `Failed to switch origin: ${detail}. Refresh the catalog and retry.`,
@@ -724,7 +765,13 @@ const TEMPLATES: Record<UiLanguage, Record<TemplateKey, (vars: Record<string, st
     errOpenDetail: ({ detail }) => `詳細の読み込みに失敗しました: ${detail}。カタログを更新して再試行してください。`,
     errPlanInstall: ({ detail }) => `インストール計画の作成に失敗しました: ${detail}。依存関係とソース設定を確認してください。`,
     errExecuteInstall: ({ detail }) => `インストールに失敗しました: ${detail}。ネットワーク・プロキシ・空き容量を確認して再試行してください。`,
-    errUninstall: ({ detail }) => `アンインストールのステージに失敗しました: ${detail}。ファイルが使用中でないか確認して再試行してください。`,
+    errUninstall: ({ id, detail }) => `「${id}」のアンインストールに失敗しました: ${detail}。ファイルが使用中でないか確認して再試行してください。`,
+    errUninstallBlockedByDependents: ({ id, detail }) =>
+      `「${id}」をアンインストールできません: ${detail}。先に依存元のパッケージをアンインストールしてから再試行してください。`,
+    confirmCrossForkReplaceDesc: ({ pkg, oldRepo, oldVer, newRepo }) =>
+      `導入済みの ${pkg}（${oldRepo}${oldVer ? ` ${oldVer}` : ''}）を ${newRepo} で置き換えます。元の管理ファイルは削除され、Configs/・PluginData/・UserData/ は保持されます。適用後は元に戻せません。`,
+    confirmLocalOverwriteDesc: ({ pkg, ver }) =>
+      `マーケット管理外のローカルファイル（${pkg}${ver ? ` ${ver}` : ''}）が検出されました。続行すると対象ファイルを上書きして管理対象に登録します（Configs/・PluginData/・UserData/ は保持）。元のファイルは復元できません。`,
     errSetEnabled: ({ detail }) => `プラグイン状態の更新に失敗しました: ${detail}。再試行するか設定ファイルの権限を確認してください。`,
     errSetPreferences: ({ detail }) => `バージョン設定の保存に失敗しました: ${detail}。再試行してください。`,
     errSwitchOrigin: ({ detail }) => `配布元の切り替えに失敗しました: ${detail}。カタログを更新して再試行してください。`,

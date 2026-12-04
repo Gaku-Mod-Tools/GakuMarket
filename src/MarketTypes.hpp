@@ -180,7 +180,7 @@ struct OwnerProfile {
 struct PluginManifest {
     std::string schema;
     std::string id;
-    std::string kind{"plugin"}; // "plugin" | "system-plugin" | "loader"
+    std::string kind{"plugin"}; // "plugin" | "system-plugin" | "loader" | "component"
     bool systemPlugin{false};
     std::string name;
     std::map<std::string, std::string> localizedNames;
@@ -188,6 +188,7 @@ struct PluginManifest {
     std::map<std::string, std::string> localizedSummaries;
     std::map<std::string, std::string> localizedReadmes;
     std::string version;
+    std::optional<uint32_t> revision;
     std::vector<std::string> authors;
     std::vector<std::string> maintainers;
     std::string license;
@@ -221,6 +222,9 @@ struct ReleaseAssetInfo {
     std::string signatureUrl;
     std::string releaseNotes;
     uint64_t sizeBytes{0};
+    std::string releaseTag;
+    std::optional<uint32_t> revision;
+    std::optional<PluginManifest> releaseManifest;
 };
 
 struct ProvenanceSource {
@@ -296,6 +300,9 @@ struct InstallReceipt {
     std::string packageId;
     std::string kind{"plugin"};
     std::string version;
+    std::optional<uint32_t> revision;
+    std::string releaseTag;
+    std::string assetName;
     TrustTier originTier{TrustTier::LocalManual};
     std::string originFeedId;
     std::string originUrl;
@@ -317,6 +324,7 @@ struct LocalPluginInfo {
     std::string name;
     std::string version;
     std::string subVersion;
+    std::optional<uint32_t> revision;
     uint32_t loadState{0};
     bool configuredEnabled{true};
     bool isSystemPlugin{false};
@@ -332,6 +340,8 @@ struct AutoStageHistoryEntry {
     std::string packageId;
     std::string fromVersion;
     std::string toVersion;
+    std::optional<uint32_t> fromRevision;
+    std::optional<uint32_t> toRevision;
     std::string timestampUtc;
     std::string status; // "staged" | "applied" | "failed"
     std::string detail;
@@ -368,6 +378,8 @@ struct PlannedInstallStep {
     std::string name;
     std::string kind;
     std::string targetVersion;
+    std::optional<uint32_t> targetRevision;
+    std::string releaseTag;
     TrustTier tier{TrustTier::LocalManual};
     std::string feedId;
     std::string repoFullName;
