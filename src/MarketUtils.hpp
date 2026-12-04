@@ -219,4 +219,22 @@ inline bool IsReparsePoint(const std::filesystem::path& p) {
     return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
 }
 
+inline std::string Base64Encode(const uint8_t* data, size_t size) {
+    static constexpr char kAlphabet[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve(((size + 2) / 3) * 4);
+    for (size_t i = 0; i < size; i += 3) {
+        const uint32_t b0 = data[i];
+        const uint32_t b1 = (i + 1 < size) ? data[i + 1] : 0u;
+        const uint32_t b2 = (i + 2 < size) ? data[i + 2] : 0u;
+        const uint32_t triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push_back(kAlphabet[(triple >> 18) & 0x3Fu]);
+        out.push_back(kAlphabet[(triple >> 12) & 0x3Fu]);
+        out.push_back((i + 1 < size) ? kAlphabet[(triple >> 6) & 0x3Fu] : '=');
+        out.push_back((i + 2 < size) ? kAlphabet[triple & 0x3Fu] : '=');
+    }
+    return out;
+}
+
 } // namespace GakuMarket::Utils

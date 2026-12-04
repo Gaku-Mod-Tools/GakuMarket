@@ -51,13 +51,31 @@ export function ChannelReviewBadges({
           }
         : null
 
+  const unreviewedTip = t(lang, 'unreviewedTooltip')
+  const showUnconfirmed = Boolean(
+    entry?.unconfirmedCompatibility ||
+      entry?.resultCategory === 'potential-compatible' ||
+      entry?.resultCategory === 'other-mod',
+  )
+  const unconfirmedTip = t(lang, 'unconfirmedTooltip')
+
   const unreviewedBadgeEl = (
     <Badge
       variant="secondary"
-      title={compatVerdict?.tooltip}
+      title={unreviewedTip}
       data-testid={testIdSuffix ? `unreviewed-badge-${testIdSuffix}` : 'unreviewed-badge'}
     >
       {t(lang, 'unreviewedBadge')}
+    </Badge>
+  )
+
+  const unconfirmedBadgeEl = (
+    <Badge
+      variant="warning"
+      title={unconfirmedTip}
+      data-testid={testIdSuffix ? `unconfirmed-badge-${testIdSuffix}` : 'unconfirmed-badge'}
+    >
+      {t(lang, 'unconfirmedBadge')}
     </Badge>
   )
 
@@ -72,17 +90,22 @@ export function ChannelReviewBadges({
           {t(lang, 'channelCommunity')}
         </Badge>
       )}
-      {isUnreviewed &&
-        (compatVerdict ? (
-          <Tooltip>
-            <TooltipTrigger render={<span className="inline-flex" />}>{unreviewedBadgeEl}</TooltipTrigger>
-            <TooltipContent data-testid={testIdSuffix ? `compat-tooltip-${testIdSuffix}` : 'compat-tooltip'}>
-              {compatVerdict.tooltip}
-            </TooltipContent>
-          </Tooltip>
-        ) : (
-          unreviewedBadgeEl
-        ))}
+      {isUnreviewed && (
+        <Tooltip>
+          <TooltipTrigger render={<span className="inline-flex" />}>{unreviewedBadgeEl}</TooltipTrigger>
+          <TooltipContent data-testid={testIdSuffix ? `unreviewed-tooltip-${testIdSuffix}` : 'unreviewed-tooltip'}>
+            {unreviewedTip}
+          </TooltipContent>
+        </Tooltip>
+      )}
+      {showUnconfirmed && (
+        <Tooltip>
+          <TooltipTrigger render={<span className="inline-flex" />}>{unconfirmedBadgeEl}</TooltipTrigger>
+          <TooltipContent data-testid={testIdSuffix ? `unconfirmed-tooltip-${testIdSuffix}` : 'unconfirmed-tooltip'}>
+            {unconfirmedTip}
+          </TooltipContent>
+        </Tooltip>
+      )}
       {compatVerdict && (!isUnreviewed || compatVerdict.status === 'conflict') && (
         <Tooltip>
           <TooltipTrigger render={<span className="inline-flex" />}>

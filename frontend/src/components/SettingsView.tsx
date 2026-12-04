@@ -45,8 +45,70 @@ export function SettingsView({ snapshot }: { snapshot: MarketSnapshot }) {
     setNewFeedUrl('')
   }
 
+  const resultTypes = snapshot.settings.resultTypes ?? {
+    reviewed: true,
+    unreviewedPlugin: snapshot.settings.includeGithubDiscovered,
+    potentialCompatible: snapshot.settings.includeGithubDiscovered,
+    otherMod: false,
+  }
+
+  const updateResultType = (key: keyof typeof resultTypes, checked: boolean) => {
+    const next = { ...resultTypes, [key]: checked }
+    void marketStore.updateSettings({
+      resultTypes: next,
+      includeGithubDiscovered: next.unreviewedPlugin || next.potentialCompatible || next.otherMod,
+    })
+  }
+
   return (
     <div className="space-y-4">
+      {/* Search Result Types */}
+      <Card data-testid="result-types-card">
+        <CardHeader className="pb-2">
+          <CardTitle className="text-gaku-md">{t(lang, 'resultTypesTitle')}</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div className="grid gap-2.5 sm:grid-cols-2">
+            <label className="flex cursor-pointer items-center gap-2 text-gaku-sm">
+              <input
+                type="checkbox"
+                checked={resultTypes.reviewed}
+                onChange={(e) => updateResultType('reviewed', e.target.checked)}
+                data-testid="result-type-reviewed"
+              />
+              <span>{t(lang, 'resultTypeReviewed')}</span>
+            </label>
+            <label className="flex cursor-pointer items-center gap-2 text-gaku-sm">
+              <input
+                type="checkbox"
+                checked={resultTypes.unreviewedPlugin}
+                onChange={(e) => updateResultType('unreviewedPlugin', e.target.checked)}
+                data-testid="result-type-unreviewed-plugin"
+              />
+              <span>{t(lang, 'resultTypeUnreviewedPlugin')}</span>
+            </label>
+            <label className="flex cursor-pointer items-center gap-2 text-gaku-sm">
+              <input
+                type="checkbox"
+                checked={resultTypes.potentialCompatible}
+                onChange={(e) => updateResultType('potentialCompatible', e.target.checked)}
+                data-testid="result-type-potential-compatible"
+              />
+              <span>{t(lang, 'resultTypePotentialCompatible')}</span>
+            </label>
+            <label className="flex cursor-pointer items-center gap-2 text-gaku-sm">
+              <input
+                type="checkbox"
+                checked={resultTypes.otherMod}
+                onChange={(e) => updateResultType('otherMod', e.target.checked)}
+                data-testid="result-type-other-mod"
+              />
+              <span>{t(lang, 'resultTypeOtherMod')}</span>
+            </label>
+          </div>
+        </CardContent>
+      </Card>
+
       {/* Network Settings */}
       <Card>
         <CardHeader className="pb-2">

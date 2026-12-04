@@ -4,11 +4,6 @@
   "kind": "system-plugin",
   "systemPlugin": true,
   "name": "GakuMarket",
-  "localizedNames": {
-    "zh-CN": "GakuMarket 插件市场",
-    "en": "GakuMarket Plugin Marketplace",
-    "ja": "GakuMarket プラグインマーケット"
-  },
   "summary": "Official GakuLoader plugin marketplace and atomic self-update manager.",
   "localizedSummaries": {
     "zh-CN": "GakuLoader 官方插件市场与原子自更新管理插件。",

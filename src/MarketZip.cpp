@@ -721,7 +721,11 @@ bool ExtractAndVerifyPackageZip(
         }
         if (packageKind == "loader" &&
             (Utils::IEqualsAscii(entry.normalizedName, "SHA256SUMS.txt") ||
-             Utils::IEqualsAscii(entry.normalizedName, "gakuloader-plugin.json"))) {
+             Utils::IEqualsAscii(entry.normalizedName, "gakuloader-plugin.json") ||
+             Utils::IEqualsAscii(entry.normalizedName, "INSTALL.txt") ||
+             Utils::IEqualsAscii(entry.normalizedName, "package-manifest.json"))) {
+            // Distribution documentation and metadata files are permitted in loader release zips,
+            // while MapArchivePathToTarget continues to enforce the strict deployment allowlist.
             continue;
         }
 

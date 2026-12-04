@@ -1023,10 +1023,10 @@ void TestForkIdentityChannelSortingAndReplacement() {
     CHECK(catalog[1].distributionChannel == DistributionChannel::Author);
     CHECK(catalog[1].reviewStatus == ReviewStatus::Reviewed);
 
-    // custom-feed: honors explicit distributionChannel ("community"), clamps reviewStatus to Unreviewed, preserves CustomFeed tier!
+    // custom-feed: clamps both distributionChannel (ONLY Gaku-Mod-Tools/* gets Community) and reviewStatus to Unreviewed!
     CHECK(catalog[2].manifest.id == "custom.community-claim");
     CHECK(catalog[2].primaryTier == TrustTier::CustomFeed);
-    CHECK(catalog[2].distributionChannel == DistributionChannel::Community);
+    CHECK(catalog[2].distributionChannel == DistributionChannel::Author);
     CHECK(catalog[2].reviewStatus == ReviewStatus::Unreviewed);
     CHECK(catalog[2].unreviewed == true);
     CHECK(catalog[2].effectiveUpdatedAtUtc == "2026-11-25T00:00:00Z");
@@ -2024,6 +2024,1071 @@ void TestPhase3CompanionComponent() {
     CHECK(!uninstDoc["operations"][0].contains("iniPluginEnable"));
 }
 
+
+void TestModDirectoryParsingAndFiltering() {
+    using namespace GakuMarket::Catalog;
+
+    const std::string readmeMd = R"(
+# Gaku-Mod-Tools 模组目录
+
+## 项目索引
+
+### 加载器与运行时
+
+| 项目 | 定位与关系 | 详情 | 最新更新时间 |
+| :--- | :--- | :--- | :--- |
+| [GakuLoader-API](https://github.com/Gaku-Mod-Tools/GakuLoader-API) | 从 `GakuLoader` 独立提取的 MIT 许可 C11/C++ 插件 ABI 头文件契约仓库。 | — | 2026-12-02 |
+| [GakuLoader-Registry](https://github.com/Gaku-Mod-Tools/GakuLoader-Registry) | `GakuLoader` 插件市场的官方与精选插件注册表，含校验工具与 GitHub Topic 发现快照。 | — | 2026-12-03 |
+| [Gakumas Localify RE](https://github.com/chihya72/gkms-localify-dmm-RE) / [crested-ezios Fork](https://github.com/crested-ezios/gkms-localify-dmm-RE) | 面向 PC DMM 版的插件框架（`version.dll`），提供 `Ctrl+U` 游戏内面板。 | — | 2026-12-01 |
+| [GakuFSR4](https://github.com/otokuso/GakuFSR4) | 基于 GakuLoader 的 AMD FSR 4 超分与帧生成实验插件。（依赖 `GakuLoader`） | — | 2026-11-20 |
+
+### 动作与演出
+
+| 项目 | 定位与关系 | 详情 | 最新更新时间 |
+| :--- | :--- | :--- | :--- |
+| [GakuMotion](https://github.com/crested-ezios/GakuMotion) / [54yq Fork](https://github.com/54yq/GakuMotion) / [MyuriKanao Fork](https://github.com/MyuriKanao/GakuMotion) | 基于 GakuLoader 的游戏原生演出扩展。 | [详情页](projects/gakumotion.md) | 2026-12-02 |
+| [KineTexture](https://github.com/crested-ezios/KineTexture) | 仅头文件 C++20 运动学与动作采样核心 SDK。 | — | 2026-11-08 |
+| [Gakumas Player](https://github.com/a1415102876-alt/Gakumas-Player) | 运行在浏览器中的 WebGL 3D 剧情播放器。 | — | 2026-12-03 |
+
+### 角色、服装与资产工具
+
+| 项目 | 定位与关系 | 详情 | 最新更新时间 |
+| :--- | :--- | :--- | :--- |
+| [GakumasMI](https://github.com/chihya72/gakumas-modding) | 基于 Blender 的视觉 Mod 制作流水线。 | — | 2026-09-10 |
+| [GakuActors](https://github.com/54yq/GakuActors) / [crested-ezios Fork](https://github.com/crested-ezios/GakuActors) | 独立的 GakuLoader 场景人物管理插件。（依赖 `GakuLoader`） | — | 2026-12-01 |
+
+### 解包、解密与逆向工具
+
+| 项目 | 定位与关系 | 详情 | 最新更新时间 |
+| :--- | :--- | :--- | :--- |
+| [GkmasObjectManager](https://github.com/AllenHeartcore/GkmasObjectManager) | 基于 Python 的资源库 CLI/GUI 工具。 | — | 2026-11-26 |
+| [GakumasAssetExplorer](https://github.com/shun-god/GakumasAssetExplorer) | 资源浏览与角色语音批量导出工具。（衍生自 `GkmasObjectManager`） | — | 2026-11-27 |
+
+### VR 与沉浸式体验
+
+| 项目 | 定位与关系 | 详情 | 最新更新时间 |
+| :--- | :--- | :--- | :--- |
+| [gakumas-VRify](https://github.com/KagaminTheMirror/gakumas-VRify) / [crested-ezios Plugin Fork](https://github.com/crested-ezios/gakumas-VRify) | 非官方 VR 模组。（衍生自 `gkms-localify-dmm`） | — | 2026-12-01 |
+
+### 本地化与底层兼容
+
+| 项目 | 定位与关系 | 详情 | 最新更新时间 |
+| :--- | :--- | :--- | :--- |
+| [gkms-localify-dmm](https://git.chinosk6.cn/chinosk/gkms-localify-dmm) | PC DMM 本地化模组。 | — | 2026-12-01 |
+| [GakuLocalifyReHost](https://github.com/crested-ezios/GakuLocalifyReHost) | 标准 `GakuLoader` ABI v1 宿主插件。（依赖 `GakuLoader`） | — | 2026-12-03 |
+| [GakuMas-TL](https://github.com/ImaterialC/GakuMas-TL) | 面向 PC DMM 版的贴图翻译资源仓库。 | — | 2025-03-20 |
+| [gakumas-translator](https://github.com/Samuei2000/gakumas-translator) | 零侵入实时日转中悬浮窗翻译工具。 | — | 2026-11-22 |
+| [GKMSLauncher](https://github.com/DragonheartLX/GKMSLauncher) | 基于 Slint 构建的 PC 版启动器。 | — | 2026-11-29 |
+| [Gakumas-RPC-DMM](https://github.com/sino87/Gakumas-RPC-DMM) | 实时 Discord Rich Presence 状态展示工具。 | — | 2026-12-03 |
+
+### 自动化与辅助脚本
+
+| 项目 | 定位与关系 | 详情 | 最新更新时间 |
+| :--- | :--- | :--- | :--- |
+| [MaaGakumasu](https://github.com/SuperWaterGod/MaaGakumasu) | 基于 MaaFramework 的自动化助手。 | — | 2026-12-02 |
+| [GakuAutoTools](https://github.com/crested-ezios/GakuAutoTools) | 基于 GakuLoader ABI v1 的后台自动化。（依赖 `GakuLoader`） | — | 2026-12-03 |
+)";
+
+    std::vector<ModDirectoryEntry> mdEntries;
+    std::string err;
+    CHECK(ParseModDirectoryReadmeText(readmeMd, mdEntries, err));
+
+    std::map<std::string, ModDirectoryEntry> byRepo;
+    std::vector<std::string> nonGithubNames;
+    for (const auto& e : mdEntries) {
+        if (e.repoFullName.empty()) {
+            nonGithubNames.push_back(e.name);
+        } else {
+            byRepo[e.repoFullName] = e;
+        }
+    }
+    CHECK(nonGithubNames.size() == 1 && nonGithubNames[0] == "gkms-localify-dmm");
+    CHECK(byRepo.count("MyuriKanao/GakuMotion") == 1);
+    CHECK(byRepo["MyuriKanao/GakuMotion"].isForkEntry == true);
+    CHECK(byRepo["MyuriKanao/GakuMotion"].upstreamRepoFullName == "crested-ezios/GakuMotion");
+    CHECK(byRepo["MyuriKanao/GakuMotion"].updatedDate == "2026-12-02");
+    CHECK(byRepo["otokuso/GakuFSR4"].hasGakuLoaderHint == true);
+    CHECK(byRepo["otokuso/GakuFSR4"].relationHint.find("GakuLoader") != std::string::npos);
+
+    // Kept GakuLoader ecosystem candidates
+    CHECK(IsModDirectoryGakuLoaderPluginCandidate(byRepo.at("chihya72/gkms-localify-dmm-RE")));
+    CHECK(IsModDirectoryGakuLoaderPluginCandidate(byRepo.at("crested-ezios/gkms-localify-dmm-RE")));
+    CHECK(IsModDirectoryGakuLoaderPluginCandidate(byRepo.at("otokuso/GakuFSR4")));
+    CHECK(IsModDirectoryGakuLoaderPluginCandidate(byRepo.at("crested-ezios/GakuMotion")));
+    CHECK(IsModDirectoryGakuLoaderPluginCandidate(byRepo.at("54yq/GakuMotion")));
+    CHECK(IsModDirectoryGakuLoaderPluginCandidate(byRepo.at("MyuriKanao/GakuMotion")));
+    CHECK(IsModDirectoryGakuLoaderPluginCandidate(byRepo.at("54yq/GakuActors")));
+    CHECK(IsModDirectoryGakuLoaderPluginCandidate(byRepo.at("crested-ezios/GakuActors")));
+    CHECK(IsModDirectoryGakuLoaderPluginCandidate(byRepo.at("KagaminTheMirror/gakumas-VRify")));
+    CHECK(IsModDirectoryGakuLoaderPluginCandidate(byRepo.at("crested-ezios/gakumas-VRify")));
+    CHECK(IsModDirectoryGakuLoaderPluginCandidate(byRepo.at("crested-ezios/GakuLocalifyReHost")));
+    CHECK(IsModDirectoryGakuLoaderPluginCandidate(byRepo.at("crested-ezios/GakuAutoTools")));
+
+    // Excluded non-plugin infra tools, SDKs, asset packs, launchers, RPC
+    CHECK(!IsModDirectoryGakuLoaderPluginCandidate(byRepo.at("Gaku-Mod-Tools/GakuLoader-API")));
+    CHECK(!IsModDirectoryGakuLoaderPluginCandidate(byRepo.at("Gaku-Mod-Tools/GakuLoader-Registry")));
+    CHECK(!IsModDirectoryGakuLoaderPluginCandidate(byRepo.at("crested-ezios/KineTexture")));
+    CHECK(!IsModDirectoryGakuLoaderPluginCandidate(byRepo.at("a1415102876-alt/Gakumas-Player")));
+    CHECK(!IsModDirectoryGakuLoaderPluginCandidate(byRepo.at("chihya72/gakumas-modding")));
+    CHECK(!IsModDirectoryGakuLoaderPluginCandidate(byRepo.at("ImaterialC/GakuMas-TL")));
+    CHECK(!IsModDirectoryGakuLoaderPluginCandidate(byRepo.at("Samuei2000/gakumas-translator")));
+    CHECK(!IsModDirectoryGakuLoaderPluginCandidate(byRepo.at("DragonheartLX/GKMSLauncher")));
+    CHECK(!IsModDirectoryGakuLoaderPluginCandidate(byRepo.at("sino87/Gakumas-RPC-DMM")));
+    // Game tools / scripts without GakuLoader mention remain eligible ONLY as ResultCategory::OtherMod
+    CHECK(IsModDirectoryGakuLoaderPluginCandidate(byRepo.at("AllenHeartcore/GkmasObjectManager")));
+    CHECK(IsModDirectoryGakuLoaderPluginCandidate(byRepo.at("shun-god/GakumasAssetExplorer")));
+    CHECK(IsModDirectoryGakuLoaderPluginCandidate(byRepo.at("SuperWaterGod/MaaGakumasu")));
+
+    // Test catalog.json parser
+    const std::string catJson = R"({
+      "projects": [
+        {
+          "section": "动作与演出",
+          "name": "GakuMotion",
+          "repository": "https://github.com/crested-ezios/GakuMotion",
+          "description": "基于 GakuLoader 的演出扩展",
+          "dependencies": ["gakuloader.core"],
+          "updatedAt": "2026-12-02",
+          "forks": [
+            {
+              "name": "MyuriKanao Fork",
+              "fullName": "MyuriKanao/GakuMotion",
+              "updatedAt": "2026-12-03"
+            }
+          ]
+        },
+        {
+          "section": "解包、解密与逆向工具",
+          "name": "GkmasObjectManager",
+          "fullName": "AllenHeartcore/GkmasObjectManager",
+          "description": "Python 资源工具",
+          "updatedAt": "2026-11-26"
+        }
+      ]
+    })";
+    std::vector<ModDirectoryEntry> catEntries;
+    CHECK(ParseModDirectoryCatalogJsonText(catJson, catEntries, err));
+    CHECK(catEntries.size() == 3);
+    CHECK(catEntries[0].repoFullName == "crested-ezios/GakuMotion");
+    CHECK(catEntries[0].hasGakuLoaderHint == true);
+    CHECK(catEntries[1].isForkEntry == true);
+    CHECK(catEntries[1].upstreamRepoFullName == "crested-ezios/GakuMotion");
+    CHECK(catEntries[1].updatedDate == "2026-12-03");
+    CHECK(IsModDirectoryGakuLoaderPluginCandidate(catEntries[0]));
+    CHECK(IsModDirectoryGakuLoaderPluginCandidate(catEntries[1]));
+    CHECK(catEntries[1].name == "GakuMotion");
+    CHECK(IsModDirectoryGakuLoaderPluginCandidate(catEntries[2]));
+}
+
+
+void TestLenientManifestAndStrictBoundary() {
+    using namespace GakuMarket;
+    using namespace GakuMarket::Catalog;
+
+    PluginManifest strictM;
+    std::string err;
+    // Strict ParseManifestJsonText requires schema and valid id
+    CHECK(!ParseManifestJsonText(R"({"name":"NoSchema","install":{"layout":"plugins-root"}})", strictM, err));
+
+    // Lenient ParseLenientManifestJsonText allows missing schema/id and infers from repo
+    PluginManifest lenM;
+    CHECK(ParseLenientManifestJsonText(
+        R"({"name":"Helper","localizedNames":{"zh-Hans":"Helper 插件版"},"install":{"layout":"plugins-root","entryDll":"Helper.dll"}})",
+        "someone/my-helper", lenM, err));
+    CHECK(lenM.id == "someone.my-helper");
+    CHECK(lenM.name == "Helper");
+    CHECK(lenM.localizedNames.empty());
+}
+
+void TestModDirectorySynthesisDedupAndForkAlignment() {
+    using namespace GakuMarket;
+    using namespace GakuMarket::Catalog;
+
+    const auto root = MakeTempDir("moddir_synthesis");
+    const auto dataRoot = root / L"PluginData" / L"gaku.market";
+    std::filesystem::create_directories(dataRoot);
+
+    MockHttpTransport http;
+    http.routes[kOfficialFeedUrl] = {200, R"({"packages":[]})", ""};
+    // Curated already contains crested-ezios/GakuMotion with empty summary -> must NOT be overwritten/downgraded,
+    // must NOT trigger /repos/crested-ezios/GakuMotion, and should get zh-CN summary supplemented!
+    http.routes[kCuratedFeedUrl] = {
+        200,
+        R"({
+          "packages": [{
+            "manifest": {
+              "schema": "gakuloader-plugin/1",
+              "id": "gakumotion",
+              "kind": "plugin",
+              "name": "GakuMotion",
+              "links": { "repository": "https://github.com/crested-ezios/GakuMotion" },
+              "install": { "layout": "plugins-root", "entryDll": "GakuMotion.dll" }
+            },
+            "releases": [{
+              "version": "0.8.0",
+              "downloadUrl": "https://github.com/crested-ezios/GakuMotion/releases/download/v0.8.0/GakuMotion.zip"
+            }]
+          }]
+        })",
+        ""
+    };
+    http.routes[kWithdrawnFeedUrl] = {200, R"({"withdrawn":[]})", ""};
+    http.routes[kTaggedSnapshotUrl] = {
+        200, R"({"generatedAt":"2099-01-01T00:00:00Z","repositories":[]})", ""
+    };
+
+    http.routes[kModDirectoryReadmeUrl] = {
+        200,
+        R"(
+### 动作与演出
+
+| 项目 | 定位与关系 | 详情 | 最新更新时间 |
+| :--- | :--- | :--- | :--- |
+| [GakuMotion](https://github.com/crested-ezios/GakuMotion) / [MyuriKanao Fork](https://github.com/MyuriKanao/GakuMotion) | 基于 GakuLoader 的游戏原生演出扩展。 | — | 2026-12-02 |
+
+### VR 与沉浸式体验
+
+| 项目 | 定位与关系 | 详情 | 最新更新时间 |
+| :--- | :--- | :--- | :--- |
+| [gakumas-VRify](https://github.com/KagaminTheMirror/gakumas-VRify) / [crested-ezios Plugin Fork](https://github.com/crested-ezios/gakumas-VRify) | 非官方 VR 模组。（衍生自 `gkms-localify-dmm`） | — | 2026-12-01 |
+
+### 加载器与运行时
+
+| 项目 | 定位与关系 | 详情 | 最新更新时间 |
+| :--- | :--- | :--- | :--- |
+| [GakuFSR4](https://github.com/otokuso/GakuFSR4) | 基于 GakuLoader 的 AMD FSR 4 插件。（依赖 `GakuLoader`） | — | 2026-11-20 |
+
+### 自动化与辅助脚本
+
+| 项目 | 定位与关系 | 详情 | 最新更新时间 |
+| :--- | :--- | :--- | :--- |
+| [MaaGakumasu](https://github.com/SuperWaterGod/MaaGakumasu) | 基于 MaaFramework 的自动化助手。 | — | 2026-12-02 |
+)",
+        ""
+    };
+
+    // MyuriKanao/GakuMotion has NO gakuloader-plugin.json, returns fork/parent + release!
+    http.routes["https://api.github.com/repos/MyuriKanao/GakuMotion"] = {
+        200,
+        R"({
+          "full_name": "MyuriKanao/GakuMotion",
+          "default_branch": "main",
+          "description": "GakuMotion fork with extra features",
+          "pushed_at": "2026-12-02T10:00:00Z",
+          "stargazers_count": 7,
+          "fork": true,
+          "parent": {
+            "full_name": "crested-ezios/GakuMotion",
+            "html_url": "https://github.com/crested-ezios/GakuMotion",
+            "owner": { "login": "crested-ezios" }
+          },
+          "owner": { "login": "MyuriKanao", "html_url": "https://github.com/MyuriKanao" }
+        })",
+        ""
+    };
+    http.routes["https://api.github.com/repos/MyuriKanao/GakuMotion/releases?per_page=10"] = {
+        200,
+        R"([{
+          "tag_name": "v0.9.1",
+          "prerelease": false,
+          "published_at": "2026-12-02T09:00:00Z",
+          "assets": [{
+            "name": "GakuMotion-MyuriKanao.zip",
+            "browser_download_url": "https://github.com/MyuriKanao/GakuMotion/releases/download/v0.9.1/GakuMotion-MyuriKanao.zip",
+            "size": 1234
+          }]
+        }])",
+        ""
+    };
+
+    // otokuso/GakuFSR4 hits 403 rate limit -> must STILL be retained using Mod-Directory fallback!
+    http.routes["https://api.github.com/repos/otokuso/GakuFSR4"] = {403, R"({"message":"rate limit"})", ""};
+    http.routes["https://raw.githubusercontent.com/otokuso/GakuFSR4/main/README.md"] = {
+        200, "# GakuFSR4\n\nExperimental FSR 4 plugin for GakuLoader.\n", ""
+    };
+
+    MarketConfig cfg;
+    const auto res = RefreshCatalogFromNetwork(http, cfg, dataRoot, false, true);
+
+    // Ensure crested-ezios/GakuMotion did NOT trigger redundant GitHub API requests
+    for (const auto& [url, _] : http.recordedRequests) {
+        CHECK(url.find("repos/crested-ezios/GakuMotion") == std::string::npos);
+        CHECK(url.find("crested-ezios/GakuMotion/main/gakuloader-plugin.json") == std::string::npos);
+    }
+
+    const CatalogEntry* gmOrig = nullptr;
+    const CatalogEntry* gmFork = nullptr;
+    const CatalogEntry* fsr4 = nullptr;
+    const CatalogEntry* vrOrig = nullptr;
+    const CatalogEntry* vrFork = nullptr;
+    const CatalogEntry* maa = nullptr;
+
+    for (const auto& e : res.entries) {
+        if (e.repoFullName == "crested-ezios/GakuMotion") gmOrig = &e;
+        if (e.repoFullName == "MyuriKanao/GakuMotion") gmFork = &e;
+        if (e.repoFullName == "otokuso/GakuFSR4") fsr4 = &e;
+        if (e.repoFullName == "KagaminTheMirror/gakumas-VRify") vrOrig = &e;
+        if (e.repoFullName == "crested-ezios/gakumas-VRify") vrFork = &e;
+        if (e.repoFullName == "SuperWaterGod/MaaGakumasu") maa = &e;
+    }
+
+    CHECK(maa != nullptr);
+    CHECK(maa->resultCategory == ResultCategory::OtherMod);
+    CHECK(maa->unconfirmedCompatibility == true);
+    CHECK(gmOrig != nullptr);
+    CHECK(gmOrig->primaryTier == TrustTier::Curated);
+    // Mod-Directory MUST NOT inject or overwrite summaries on known entries
+    CHECK(gmOrig->manifest.localizedSummaries.find("zh-CN") == gmOrig->manifest.localizedSummaries.end());
+
+    CHECK(gmFork != nullptr);
+    CHECK(gmFork->manifest.name == "GakuMotion"); // No "(MyuriKanao Fork)" suffix!
+    CHECK(gmFork->manifest.id == "gakumotion"); // Aligned with upstream canonical ID!
+    CHECK(gmFork->primaryTier == TrustTier::GithubDiscovered);
+    CHECK(gmFork->reviewStatus == ReviewStatus::Unreviewed);
+    CHECK(gmFork->unreviewed == true);
+    CHECK(gmFork->resultCategory == ResultCategory::PotentialCompatible);
+    CHECK(gmFork->unconfirmedCompatibility == true);
+    CHECK(gmFork->hasRelease == true);
+    CHECK(gmFork->manifest.upstream.has_value());
+    CHECK(gmFork->manifest.upstream->relationship == "fork");
+    CHECK(gmFork->manifest.upstream->repositoryUrl == "https://github.com/crested-ezios/GakuMotion");
+    CHECK(!gmFork->compatibility.note.empty());
+    CHECK(!gmFork->compatibility.localizedNotes.at("zh-CN").empty());
+    CHECK(!gmFork->compatibility.localizedNotes.at("zh-TW").empty());
+    CHECK(!gmFork->compatibility.localizedNotes.at("en").empty());
+    CHECK(!gmFork->compatibility.localizedNotes.at("ja").empty());
+
+    // Cross-fork replacement triggered because MyuriKanao/GakuMotion aligned to "gakumotion"!
+    InstallReceipt installedGm;
+    installedGm.packageId = "gakumotion";
+    installedGm.version = "0.8.0";
+    installedGm.originTier = TrustTier::Curated;
+    installedGm.originFeedId = "curated";
+    installedGm.repoFullName = "crested-ezios/GakuMotion";
+    installedGm.ownedFiles = {"plugins/GakuMotion.dll"};
+    HostBuildSnapshot host;
+    host.loaderVersion = "1.2.0";
+    const auto forkPlan = ResolveInstallPlan(
+        "gakumotion", res.entries, {{"gakumotion", installedGm}}, {}, host, cfg,
+        "", std::nullopt, false, "", "MyuriKanao/GakuMotion", false);
+    CHECK(!forkPlan.allowed);
+    CHECK(forkPlan.requiresReplacement);
+
+    // Rate-limited otokuso/GakuFSR4 is NOT dropped, and summary comes from README.md instead of Mod-Directory!
+    CHECK(fsr4 != nullptr);
+    CHECK(fsr4->primaryTier == TrustTier::GithubDiscovered);
+    CHECK(fsr4->unreviewed == true);
+    CHECK(fsr4->resultCategory == ResultCategory::PotentialCompatible);
+    CHECK(fsr4->manifest.summary == "Experimental FSR 4 plugin for GakuLoader.");
+    CHECK(!fsr4->compatibility.localizedNotes.at("zh-CN").empty());
+
+    // Upstream standalone VRify must NOT collide with gaku.vrify or leak into GakuLoader results
+    CHECK(vrOrig != nullptr && vrOrig->manifest.id == "kagaminthemirror.gakumas-vrify");
+    CHECK(vrOrig->resultCategory == ResultCategory::OtherMod);
+    CHECK(vrFork != nullptr && vrFork->manifest.id == "gaku.vrify");
+    CHECK(vrFork->manifest.upstream.has_value());
+    CHECK(vrFork->manifest.upstream->repositoryUrl == "https://github.com/KagaminTheMirror/gakumas-VRify");
+
+    // Persistence round-trip via SaveCatalogCache / LoadCatalogCache keeps empty-entryDll GithubDiscovered items!
+    CachedCatalogSnapshot reloaded;
+    CHECK(LoadCatalogCache(dataRoot, reloaded));
+    bool reloadedHasFork = false;
+    bool reloadedHasFsr4 = false;
+    for (const auto& e : reloaded.entries) {
+        if (e.repoFullName == "MyuriKanao/GakuMotion") reloadedHasFork = true;
+        if (e.repoFullName == "otokuso/GakuFSR4") reloadedHasFsr4 = true;
+    }
+    CHECK(reloadedHasFork);
+    CHECK(reloadedHasFsr4);
+
+    // Live GitHub scan (`topic:gakuloader` + `topic:gakumas`) synthesizes manifest-less GakuLoader plugin
+    // while filtering non-plugin Python scripts.
+    MockHttpTransport liveHttp;
+    liveHttp.routes[kOfficialFeedUrl] = {200, R"({"packages":[]})", ""};
+    liveHttp.routes[kCuratedFeedUrl] = {200, R"({"packages":[]})", ""};
+    liveHttp.routes[kWithdrawnFeedUrl] = {200, R"({"withdrawn":[]})", ""};
+    liveHttp.routes[kTaggedSnapshotUrl] = {200, R"({"generatedAt":"2020-01-01T00:00:00Z","repositories":[]})", ""};
+    liveHttp.routes["https://api.github.com/search/repositories?q=topic:gakumas&sort=updated&per_page=30"] = {
+        200,
+        R"({"items":[{"full_name":"py/Unpacker","default_branch":"main","description":"AssetBundle decrypt script","language":"Python"}]})",
+        ""
+    };
+    liveHttp.routes["https://api.github.com/search/repositories?q=topic:gakumas-plugin&sort=updated&per_page=30"] = {200, R"({"items":[]})", ""};
+    liveHttp.routes["https://api.github.com/search/repositories?q=topic:gakuloader-plugin&sort=updated&per_page=30"] = {200, R"({"items":[]})", ""};
+    liveHttp.routes["https://api.github.com/search/repositories?q=topic:gakuloader&sort=updated&per_page=30"] = {
+        200,
+        R"({"items":[{"full_name":"someone/OldPlugin","html_url":"https://github.com/someone/OldPlugin","default_branch":"main","description":"Helper for GakuLoader","topics":["gakuloader"],"stargazers_count":5,"owner":{"login":"someone"}}]})",
+        ""
+    };
+    const auto liveRoot = MakeTempDir("moddir_live_scan");
+    std::filesystem::create_directories(liveRoot / L"PluginData" / L"gaku.market");
+    const auto liveRes = RefreshCatalogFromNetwork(liveHttp, cfg, liveRoot / L"PluginData" / L"gaku.market", true, false);
+    bool hasLiveGaku = false;
+    bool hasPyUnpacker = false;
+    for (const auto& e : liveRes.entries) {
+        if (e.repoFullName == "someone/OldPlugin") hasLiveGaku = true;
+        if (e.repoFullName == "py/Unpacker") hasPyUnpacker = true;
+    }
+    CHECK(hasLiveGaku);
+    CHECK(!hasPyUnpacker);
+}
+
+
+void TestEmptyEntryDllStagingInferenceAndBlocking() {
+    using namespace GakuMarket;
+    using namespace GakuMarket::Catalog;
+
+    const auto tempDir = MakeTempDir("empty_entry_dll");
+    const auto localRoot = tempDir / L"GakuLoader";
+    const auto dataRoot = localRoot / L"PluginData" / L"gaku.market";
+    std::filesystem::create_directories(localRoot / L"plugins");
+    std::filesystem::create_directories(dataRoot);
+
+    auto zipStr = [](const std::vector<uint8_t>& bytes) {
+        return std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    };
+    MockHttpTransport http;
+    http.routes["https://example.com/empty.zip"] = {200, zipStr(BuildZipBytes({
+        {"README.md", {'h', 'i'}, {}, 0, 0},
+    })), ""};
+    http.routes["https://example.com/multi.zip"] = {200, zipStr(BuildZipBytes({
+        {"A.dll", {'M', 'Z', 'A'}, {}, 0, 0},
+        {"B.dll", {'M', 'Z', 'B'}, {}, 0, 0},
+    })), ""};
+    http.routes["https://example.com/evil.zip"] = {200, zipStr(BuildZipBytes({
+        {"../evil.dll", {'M', 'Z', 'E'}, {}, 0, 0},
+    })), ""};
+    http.routes["https://example.com/single.zip"] = {200, zipStr(BuildZipBytes({
+        {"GakuSampleMod.dll", {'M', 'Z', 'S'}, {}, 0, 0},
+    })), ""};
+
+    auto makeCatalogEntry = [](const std::string& dlUrl) {
+        CatalogEntry ce;
+        ce.repoFullName = "someone/SampleMod";
+        ce.manifest.id = "someone.sample-mod";
+        ce.manifest.kind = "plugin";
+        ce.manifest.name = "SampleMod";
+        ce.manifest.repositoryUrl = "https://github.com/someone/SampleMod";
+        ce.manifest.install.layout = "plugins-root";
+        ce.manifest.install.entryDll = "";
+        ce.primaryTier = TrustTier::GithubDiscovered;
+        ce.primaryFeedId = "github-live";
+        ce.primarySourceUrl = ce.manifest.repositoryUrl;
+        ReleaseAssetInfo rel;
+        rel.version = "0.1.0";
+        rel.releaseTag = "v0.1.0";
+        rel.assetName = "mod.zip";
+        rel.downloadUrl = dlUrl;
+        ProvenanceSource src;
+        src.tier = TrustTier::GithubDiscovered;
+        src.feedId = "github-live";
+        src.repoFullName = ce.repoFullName;
+        src.sourceUrl = ce.manifest.repositoryUrl;
+        src.releases.push_back(rel);
+        src.hasRelease = true;
+        ce.allSources.push_back(src);
+        ce.releases.push_back(rel);
+        ce.hasRelease = true;
+        return ce;
+    };
+
+    HostBuildSnapshot host;
+    host.loaderVersion = "1.2.0";
+    MarketConfig cfg;
+
+    // Case 2: 0 DLLs -> blocked cleanly
+    {
+        const auto ent = makeCatalogEntry("https://example.com/empty.zip");
+        Staging::StagedOpSummary staged;
+        std::string err;
+        CHECK(!Staging::StagePackageInstallOrUpdate(
+            http, cfg, localRoot, dataRoot, ent, ent.allSources.front(), ent.releases.front(),
+            std::nullopt, false, staged, err, host));
+        CHECK(err.find("GitHub Release") != std::string::npos);
+        CHECK(!std::filesystem::exists(localRoot / L"Staging" / L"pending-updates.json"));
+    }
+
+    // Case 3: Multiple top-level DLLs -> blocked
+    {
+        const auto ent = makeCatalogEntry("https://example.com/multi.zip");
+        Staging::StagedOpSummary staged;
+        std::string err;
+        CHECK(!Staging::StagePackageInstallOrUpdate(
+            http, cfg, localRoot, dataRoot, ent, ent.allSources.front(), ent.releases.front(),
+            std::nullopt, false, staged, err, host));
+        CHECK(err.find("GitHub Release") != std::string::npos);
+        CHECK(!std::filesystem::exists(localRoot / L"Staging" / L"pending-updates.json"));
+    }
+
+    // Case 4: Zip-Slip -> strictly rejected
+    {
+        const auto ent = makeCatalogEntry("https://example.com/evil.zip");
+        Staging::StagedOpSummary staged;
+        std::string err;
+        CHECK(!Staging::StagePackageInstallOrUpdate(
+            http, cfg, localRoot, dataRoot, ent, ent.allSources.front(), ent.releases.front(),
+            std::nullopt, false, staged, err, host));
+        CHECK(!std::filesystem::exists(localRoot / L"Staging" / L"pending-updates.json"));
+    }
+
+    // Case 1: Single top-level DLL -> auto-inferred into receipt.entryDll, manifest.json, and iniPluginEnable
+    {
+        const auto ent = makeCatalogEntry("https://example.com/single.zip");
+        Staging::StagedOpSummary staged;
+        std::string err;
+        CHECK(Staging::StagePackageInstallOrUpdate(
+            http, cfg, localRoot, dataRoot, ent, ent.allSources.front(), ent.releases.front(),
+            std::nullopt, false, staged, err, host));
+
+        std::string pendingText;
+        CHECK(Utils::ReadTextFile(localRoot / L"Staging" / L"pending-updates.json", pendingText, err));
+        const json pendingDoc = json::parse(pendingText);
+        CHECK(pendingDoc["operations"].size() == 1);
+        const auto& op = pendingDoc["operations"][0];
+        CHECK(op["iniPluginEnable"]["dllFilename"] == "GakuSampleMod.dll");
+        CHECK(op["iniPluginEnable"]["enabled"] == true);
+
+        const auto payloadDir = localRoot / L"Staging" / L"payloads" / Utils::Utf8ToWide(op["payloadDir"].get<std::string>());
+        std::string recText, manText;
+        CHECK(Utils::ReadTextFile(payloadDir / L"receipt.json", recText, err));
+        CHECK(Utils::ReadTextFile(payloadDir / L"manifest.json", manText, err));
+
+        InstallReceipt rec;
+        CHECK(ParseReceiptJsonText(recText, rec, err));
+        CHECK(rec.entryDll == "GakuSampleMod.dll");
+        CHECK(rec.originTier == TrustTier::GithubDiscovered);
+
+        PluginManifest committedMan;
+        CHECK(ParseManifestJsonText(manText, committedMan, err));
+        CHECK(committedMan.install.entryDll == "GakuSampleMod.dll");
+    }
+}
+
+void TestCrossRepoRegistryNormalizationAndDiagnostics() {
+    using namespace GakuMarket;
+    using namespace GakuMarket::Catalog;
+
+    // 1. Standalone manifest MUST still strictly require schema == "gakuloader-plugin/1"
+    PluginManifest strictM;
+    std::string err;
+    CHECK(!ParseManifestJsonText(R"({
+      "id": "no.schema.pkg",
+      "kind": "plugin",
+      "name": "Missing Schema",
+      "install": { "layout": "plugins-root", "entryDll": "Missing.dll" }
+    })", strictM, err));
+
+    // 2. Real cross-repo contract test consuming GakuLoader-Registry/official.json & curated.json
+    const auto registryDir = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / L"GakuLoader-Registry";
+    CHECK(std::filesystem::exists(registryDir / L"official.json"));
+    CHECK(std::filesystem::exists(registryDir / L"curated.json"));
+
+    std::string officialJson, curatedJson, compatJson;
+    CHECK(Utils::ReadTextFile(registryDir / L"official.json", officialJson, err));
+    CHECK(Utils::ReadTextFile(registryDir / L"curated.json", curatedJson, err));
+    CHECK(Utils::ReadTextFile(registryDir / L"compatibility.json", compatJson, err));
+
+    std::vector<ProvenanceSource> offSources, curSources;
+    std::map<std::string, PluginManifest> offManifests, curManifests;
+    std::string offGen, curGen;
+    std::vector<std::string> offWarnings, curWarnings;
+    CHECK(ParseFeedJsonText(
+        officialJson, TrustTier::Official, "official", "Community Registry",
+        kOfficialFeedUrl, offSources, offManifests, offGen, err, &offWarnings));
+    CHECK(offWarnings.empty());
+    CHECK(offManifests.count("gakuloader.core") == 1);
+    CHECK(offManifests.count("gaku.market") == 1);
+    CHECK(offManifests["gakuloader.core"].kind == "loader");
+
+    CHECK(ParseFeedJsonText(
+        curatedJson, TrustTier::Curated, "curated", "Curated Registry",
+        kCuratedFeedUrl, curSources, curManifests, curGen, err, &curWarnings));
+    CHECK(curWarnings.empty());
+    CHECK(curManifests.count("gakumotion") == 1);
+    CHECK(curManifests.count("gaku.autotools") == 1);
+    CHECK(curManifests.count("gaku.burst-bridge") == 1);
+    CHECK(curManifests["gaku.burst-bridge"].kind == "component");
+    CHECK(curManifests.count("gaku.vrify") == 0);
+    CHECK(curManifests.count("gakumas.localify") == 0);
+
+    std::unordered_map<std::string, CompatibilityInfo> compatMap;
+    CHECK(ParseCompatibilityJsonText(compatJson, compatMap, err));
+    CHECK(compatMap.count("gakuloader.core") == 1);
+    CHECK(compatMap.count("gaku.market") == 1);
+    CHECK(compatMap.count("gaku.autotools") == 1);
+    CHECK(compatMap.count("gakumotion") == 0);
+
+    // 3. Invalid registry entry emits rejection warning instead of silent drop
+    std::vector<ProvenanceSource> badSources;
+    std::map<std::string, PluginManifest> badManifests;
+    std::vector<std::string> badWarnings;
+    CHECK(ParseFeedJsonText(R"({
+      "schema": "gakuloader-registry/1",
+      "feed": "curated",
+      "packages": [
+        { "id": "BAD ID WITH SPACES", "kind": "plugin", "name": "Bad", "install": { "layout": "plugins-root", "entryDll": "Bad.dll" } }
+      ]
+    })", TrustTier::Curated, "curated", "Curated Registry", "https://example.com/curated.json", badSources, badManifests, offGen, err, &badWarnings));
+    CHECK(badManifests.empty());
+    CHECK(badWarnings.size() == 1);
+    CHECK(badWarnings[0].find("Rejected item #0") != std::string::npos);
+}
+
+void TestGakuRevisionDerivationAndGiteeProvider() {
+    using namespace GakuMarket;
+    using namespace GakuMarket::Catalog;
+
+    // Generic SemVer precedence MUST remain unchanged (+build ignored)
+    CHECK(SemVer::Compare(SemVer::Parse("1.2.1"), SemVer::Parse("1.2.1+gaku.1")) == 0);
+
+    // Non-Gaku source does NOT auto-derive +gaku.N revision; explicit revision mismatches warn while keeping explicit revision
+    const std::string feedJson = R"({
+      "schema": "gakuloader-registry/1",
+      "feed": "curated",
+      "packages": [
+        {
+          "id": "gaku.vrify",
+          "kind": "plugin",
+          "name": "GakuVRify",
+          "authors": ["KagaminTheMirror"],
+          "maintainers": ["crested-ezios"],
+          "repository": "https://github.com/crested-ezios/gakumas-VRify",
+          "install": { "layout": "plugins-root", "entryDll": "GakuVRify.dll" },
+          "releases": [
+            { "tag_name": "v1.2.1+gaku.1", "browser_download_url": "https://github.com/crested-ezios/gakumas-VRify/releases/download/v1.2.1%2Bgaku.1/GakuVRify-v1.2.1-win-x64.zip" },
+            { "tag_name": "v1.2.1+gaku.2", "revision": 5, "browser_download_url": "https://github.com/crested-ezios/gakumas-VRify/releases/download/v1.2.1%2Bgaku.2/GakuVRify-v1.2.1-win-x64.zip" }
+          ]
+        },
+        {
+          "id": "plain.upstream",
+          "kind": "plugin",
+          "name": "Plain",
+          "authors": ["upstream"],
+          "maintainers": [],
+          "repository": "https://github.com/upstream/plain",
+          "install": { "layout": "plugins-root", "entryDll": "Plain.dll" },
+          "releases": [
+            { "tag_name": "v1.2.1+gaku.1", "browser_download_url": "https://github.com/upstream/plain/releases/download/v1.2.1/Plain.zip" }
+          ]
+        }
+      ]
+    })";
+    std::vector<ProvenanceSource> srcs;
+    std::map<std::string, PluginManifest> mans;
+    std::string genAt, err;
+    std::vector<std::string> warnings;
+    CHECK(ParseFeedJsonText(feedJson, TrustTier::Curated, "curated", "Curated", kCuratedFeedUrl, srcs, mans, genAt, err, &warnings));
+    CHECK(srcs[0].releases.size() == 2);
+    CHECK(srcs[0].releases[0].revision == 5u); // Explicit revision wins!
+    CHECK(srcs[0].releases[1].revision == 1u); // Derived from +gaku.1!
+    CHECK(warnings.size() == 1);
+    CHECK(warnings[0].find("revision mismatch") != std::string::npos);
+    CHECK(!srcs[1].releases[0].revision.has_value()); // Plain non-derived source did not auto-derive
+
+    // Gitee Releases hydration + UTF-8 BOM + archive/refs filtering + Gitee raw README/manifest
+    const auto root = MakeTempDir("gitee_provider");
+    const auto localRoot = root / L"GakuLoader";
+    const auto dataRoot = localRoot / L"PluginData" / L"gaku.market";
+    std::filesystem::create_directories(dataRoot);
+
+    ZipBuildEntry locDll{"GakuLocalify.dll", {'M', 'Z', 'L', 'C'}, {}, 0, 0};
+    const auto locZip = BuildZipBytes({locDll});
+    const std::string locSha = Crypto::ComputeSha256Hex(locZip.data(), locZip.size());
+
+    MockHttpTransport http;
+    http.routes[kOfficialFeedUrl] = {200, R"({"schema":"gakuloader-registry/1","feed":"official","packages":[]})", ""};
+    http.routes[kCuratedFeedUrl] = {
+        200,
+        R"({
+          "schema": "gakuloader-registry/1",
+          "feed": "curated",
+          "packages": [{
+            "id": "gakumas.localify",
+            "kind": "plugin",
+            "name": "Gakumas Localify",
+            "authors": ["chinosk"],
+            "maintainers": ["crested-ezios"],
+            "repository": "https://gitee.com/Abstergo_Ezios/gkms-localify-dmm",
+            "defaultBranch": "main",
+            "release": { "provider": "gitee-releases", "assetPattern": "GakuLocalify-*-win-x64.zip", "checksumAsset": "SHA256SUMS.txt" },
+            "install": { "layout": "plugins-root", "entryDll": "GakuLocalify.dll" },
+            "latest": null
+          }]
+        })",
+        ""
+    };
+    http.routes[kWithdrawnFeedUrl] = {200, R"({"entries":[]})", ""};
+    http.routes[kCompatibilityFeedUrl] = {200, R"({"entries":[]})", ""};
+    // Gitee v5 releases response prefixed with UTF-8 BOM and containing auto /archive/refs/ zip
+    http.routes["https://gitee.com/api/v5/repos/Abstergo_Ezios/gkms-localify-dmm/releases?per_page=10"] = {
+        200,
+        std::string("\xEF\xBB\xBF") + R"([{
+          "tag_name": "v3.6.2+gaku.2",
+          "prerelease": false,
+          "created_at": "2026-12-04T09:00:00Z",
+          "body": "### Gitee Release Notes\n- Fixed font",
+          "assets": [
+            { "name": "v3.6.2+gaku.2.zip", "browser_download_url": "https://gitee.com/Abstergo_Ezios/gkms-localify-dmm/archive/refs/tags/v3.6.2+gaku.2.zip" },
+            { "name": "GakuLocalify-3.6.2+gaku.2-win-x64.zip", "browser_download_url": "https://gitee.com/Abstergo_Ezios/gkms-localify-dmm/releases/download/v3.6.2+gaku.2/GakuLocalify-3.6.2+gaku.2-win-x64.zip" },
+            { "name": "SHA256SUMS.txt", "browser_download_url": "https://gitee.com/Abstergo_Ezios/gkms-localify-dmm/releases/download/v3.6.2+gaku.2/SHA256SUMS.txt" }
+          ]
+        }])",
+        ""
+    };
+    http.routes["https://gitee.com/Abstergo_Ezios/gkms-localify-dmm/releases/download/v3.6.2+gaku.2/GakuLocalify-3.6.2+gaku.2-win-x64.zip"] = {
+        200, std::string(locZip.begin(), locZip.end()), ""
+    };
+    http.routes["https://gitee.com/Abstergo_Ezios/gkms-localify-dmm/releases/download/v3.6.2+gaku.2/SHA256SUMS.txt"] = {
+        200, locSha + "  GakuLocalify-3.6.2+gaku.2-win-x64.zip\n", ""
+    };
+    http.routes["https://gitee.com/Abstergo_Ezios/gkms-localify-dmm/raw/main/README.md"] = {
+        200, "# Gakumas Localify README\nGitee hosted.", ""
+    };
+
+    MarketConfig cfg;
+    cfg.includeGithubDiscovered = false;
+    cfg.chinaMirrorEnabled = true;
+    cfg.githubPat = "ghp_should_not_leak";
+    const auto refreshed = RefreshCatalogFromNetwork(http, cfg, dataRoot, false, true);
+    const CatalogEntry* locEntry = nullptr;
+    for (const auto& e : refreshed.entries) {
+        if (e.manifest.id == "gakumas.localify") {
+            locEntry = &e;
+            break;
+        }
+    }
+    CHECK(locEntry != nullptr);
+    CHECK(locEntry->releases.size() == 1);
+    CHECK(locEntry->releases[0].assetName == "GakuLocalify-3.6.2+gaku.2-win-x64.zip");
+    CHECK(locEntry->releases[0].revision == 2u);
+    CHECK(locEntry->releases[0].publishedAtUtc == "2026-12-04T09:00:00Z");
+
+    CatalogEntry detailEntry = *locEntry;
+    CHECK(FetchEntryDocs(http, cfg, dataRoot, detailEntry, "zh-CN"));
+    CHECK(detailEntry.readmeByLang["default"].find("Gitee hosted") != std::string::npos);
+
+    // Stage from Gitee with SHA256SUMS.txt
+    HostBuildSnapshot host;
+    host.loaderVersion = "1.2.0";
+    Staging::StagedOpSummary staged;
+    CHECK(Staging::StagePackageInstallOrUpdate(
+        http, cfg, localRoot, dataRoot, *locEntry, locEntry->allSources.front(),
+        locEntry->releases.front(), std::nullopt, false, staged, err, host));
+    CHECK(staged.targetRevision == 2u);
+}
+
+void TestUnmanagedOriginAndLoaderArchiveDocs() {
+    using namespace GakuMarket;
+    using namespace GakuMarket::Catalog;
+
+    // 1. Unmanaged Component matched by entryDll filename (no pluginId) & cross-origin runtimeRepositoryUrl
+    PluginManifest compM;
+    compM.schema = "gakuloader-plugin/1";
+    compM.id = "gaku.burst-bridge";
+    compM.kind = "component";
+    compM.name = "GakuBurstBridge";
+    compM.repositoryUrl = "https://github.com/crested-ezios/GakuBurstBridge";
+    compM.install.layout = "plugins-root";
+    compM.install.entryDll = "GakuBurstBridge.dll";
+    ProvenanceSource compSrc{TrustTier::Curated, "curated", "Curated", kCuratedFeedUrl, "crested-ezios/GakuBurstBridge"};
+    ReleaseAssetInfo compRel;
+    compRel.version = "0.2.1";
+    compRel.releaseTag = "v0.2.1";
+    compRel.downloadUrl = "https://github.com/crested-ezios/GakuBurstBridge/releases/download/v0.2.1/bb.zip";
+    compSrc.releases.push_back(compRel);
+    compSrc.hasRelease = true;
+
+    PluginManifest vrM;
+    vrM.schema = "gakuloader-plugin/1";
+    vrM.id = "gaku.vrify";
+    vrM.kind = "plugin";
+    vrM.name = "GakuVRify";
+    vrM.maintainers = {"crested-ezios"};
+    vrM.repositoryUrl = "https://github.com/crested-ezios/gakumas-VRify";
+    vrM.install.layout = "plugins-root";
+    vrM.install.entryDll = "GakuVRify.dll";
+    ProvenanceSource vrSrc{TrustTier::Curated, "curated", "Curated", kCuratedFeedUrl, "crested-ezios/gakumas-VRify"};
+    ReleaseAssetInfo vrRel;
+    vrRel.version = "1.2.1+gaku.1";
+    vrRel.releaseTag = "v1.2.1+gaku.1";
+    vrRel.revision = 1u;
+    vrRel.downloadUrl = "https://github.com/crested-ezios/gakumas-VRify/releases/download/v1.2.1%2Bgaku.1/vr.zip";
+    vrSrc.releases.push_back(vrRel);
+    vrSrc.hasRelease = true;
+
+    const auto cat = MergeCatalogSources({{compM, compSrc}, {vrM, vrSrc}}, {});
+
+    LocalPluginInfo compLocal;
+    compLocal.dllFilename = "GakuBurstBridge.dll";
+    compLocal.isAuxiliary = true;
+    compLocal.peFileVersion = "0.2.0";
+    compLocal.version = "0.2.0";
+    compLocal.versionSource = "pe-resource";
+
+    LocalPluginInfo vrCrossLocal;
+    vrCrossLocal.dllFilename = "GakuVRify.dll";
+    vrCrossLocal.pluginId = "gaku.vrify";
+    vrCrossLocal.version = "1.2.1";
+    vrCrossLocal.runtimeRepositoryUrl = "https://github.com/KagaminTheMirror/gakumas-VRify";
+
+    MarketConfig cfg;
+    HostBuildSnapshot host;
+    host.loaderVersion = "1.2.0";
+
+    const auto compPlanBlocked = ResolveInstallPlan(
+        "gaku.burst-bridge", cat, {}, {compLocal}, host, cfg, "", std::nullopt, false, "", "", false);
+    CHECK(!compPlanBlocked.allowed);
+    CHECK(compPlanBlocked.requiresReplacement);
+    CHECK(compPlanBlocked.conflictingRepo == "local-manual");
+    CHECK(compPlanBlocked.conflictingVersion == "0.2.0");
+
+    const auto compPlanConfirmed = ResolveInstallPlan(
+        "gaku.burst-bridge", cat, {}, {compLocal}, host, cfg, "", std::nullopt, false, "", "", true);
+    CHECK(compPlanConfirmed.allowed);
+
+    const auto vrPlanBlocked = ResolveInstallPlan(
+        "gaku.vrify", cat, {}, {vrCrossLocal}, host, cfg, "", std::nullopt, false, "", "", false);
+    CHECK(!vrPlanBlocked.allowed);
+    CHECK(vrPlanBlocked.requiresReplacement);
+    CHECK(vrPlanBlocked.conflictingRepo == "KagaminTheMirror/gakumas-VRify");
+
+    // 2. Loader ZIP skips INSTALL.txt & package-manifest.json while MapArchivePathToTarget allowlist stays strict
+    std::string tRoot, tRel, err;
+    CHECK(!Zip::MapArchivePathToTarget("loader", "INSTALL.txt", tRoot, tRel, err));
+    CHECK(!Zip::MapArchivePathToTarget("loader", "package-manifest.json", tRoot, tRel, err));
+
+    const auto tempDir = MakeTempDir("loader_docs_skip");
+    const auto zipPath = tempDir / L"loader.zip";
+    const auto payloadDir = tempDir / L"payload";
+    const auto loaderZip = BuildZipBytes({
+        {"version.dll", {'M', 'Z', 'V', 'E'}, {}, 0, 0},
+        {"WebView2Loader.dll", {'M', 'Z', 'W', 'V'}, {}, 0, 0},
+        {"GakuLoader/tools/GakuUpdater.exe", {'M', 'Z', 'U', 'P'}, {}, 0, 0},
+        {"INSTALL.txt", {'I', 'N', 'S', 'T'}, {}, 0, 0},
+        {"package-manifest.json", {'{', '}'}, {}, 0, 0},
+        {"SHA256SUMS.txt", {'0'}, {}, 0, 0},
+    });
+    {
+        std::ofstream out(zipPath, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(loaderZip.data()), static_cast<std::streamsize>(loaderZip.size()));
+    }
+    std::vector<Zip::ExtractedFile> extracted;
+    CHECK(Zip::ExtractAndVerifyPackageZip(zipPath, payloadDir, "loader", "", extracted, err));
+    CHECK(extracted.size() == 3);
+    CHECK(!std::filesystem::exists(payloadDir / L"game-root" / L"INSTALL.txt"));
+    CHECK(!std::filesystem::exists(payloadDir / L"game-root" / L"package-manifest.json"));
+}
+
+void TestSummaryPriorityIconsAndClassification() {
+    using namespace GakuMarket;
+    using namespace GakuMarket::Catalog;
+
+    // 1. Verify README first body line extraction skips headings, badges, HTML, code fences
+    const std::string sampleReadme = R"(
+<!-- comment -->
+# Project Title
+<p align="center"><img src="banner.png"/></p>
+[![Build](https://img.shields.io/badge/build-pass-green)](https://example.com)
+
+Native **VR** extension for [Gakumas](https://example.com) with `OpenXR`.
+)";
+    CHECK(ExtractFirstReadmeBodyLine(sampleReadme) == "Native VR extension for Gakumas with OpenXR.");
+
+    // 2. Verify 4-tier summary priority:
+    //    (lang GitHub About) > (lang README line) > (any GitHub About) > (default README line)
+    const std::map<std::string, std::string> readmeLines = {
+        {"zh-CN", "中文说明第一行正文"},
+        {"ja", "日本語の最初の本文"},
+        {"default", "Default English README line"},
+    };
+    CHECK(ResolvePreferredUnreviewedSummary("zh-CN", "English About description", readmeLines) ==
+          "中文说明第一行正文");
+    CHECK(ResolvePreferredUnreviewedSummary("en", "English About description", readmeLines) ==
+          "English About description");
+    CHECK(ResolvePreferredUnreviewedSummary("zh-TW", "English About description", readmeLines) ==
+          "English About description");
+    CHECK(ResolvePreferredUnreviewedSummary("en", "", readmeLines) ==
+          "Default English README line");
+
+    // 3. Verify RefreshCatalogFromNetwork icon data: caching, community badge restriction, and 4 result categories
+    const auto root = MakeTempDir("summary_icon_class");
+    const auto dataRoot = root / L"PluginData" / L"gaku.market";
+    std::filesystem::create_directories(dataRoot);
+
+    MockHttpTransport http;
+    http.routes[kOfficialFeedUrl] = {200, R"({"schema":"gakuloader-registry/1","feed":"official","packages":[]})", ""};
+    http.routes[kCuratedFeedUrl] = {
+        200,
+        R"({
+          "schema": "gakuloader-registry/1",
+          "feed": "curated",
+          "packages": [
+            {
+              "id": "gaku.autotools",
+              "kind": "plugin",
+              "name": "GakuAutoTools",
+              "summary": "Automation plugin",
+              "authors": ["crested-ezios"],
+              "license": "MIT",
+              "icon": "assets/icon.svg",
+              "repository": "https://github.com/crested-ezios/GakuAutoTools",
+              "distributionChannel": "community",
+              "reviewStatus": "reviewed",
+              "install": { "layout": "plugins-root", "entryDll": "GakuAutoTools.dll" }
+            }
+          ]
+        })",
+        ""
+    };
+    http.routes[kWithdrawnFeedUrl] = {200, R"({"schema":"gakuloader-registry/1","feed":"withdrawn","entries":[]})", ""};
+    http.routes[kCompatibilityFeedUrl] = {200, R"({"schema":"gakuloader-compatibility/1","entries":[]})", ""};
+    http.routes[kTaggedSnapshotUrl] = {
+        200,
+        R"({
+          "schema": "gakuloader-tagged/1",
+          "generatedAt": "2099-01-01T00:00:00Z",
+          "topics": ["gakuloader-plugin"],
+          "repositories": [
+            {
+              "fullName": "someone/TopicPlugin",
+              "repositoryUrl": "https://github.com/someone/TopicPlugin",
+              "defaultBranch": "main",
+              "topics": ["gakuloader-plugin"],
+              "stars": 3,
+              "pushedAt": "2099-01-01T00:00:00Z",
+              "manifest": {
+                "schema": "gakuloader-plugin/1",
+                "id": "someone.topic-plugin",
+                "kind": "plugin",
+                "systemPlugin": false,
+                "name": "TopicPlugin",
+                "summary": "Author manifest summary",
+                "authors": ["someone"],
+                "license": "MIT",
+                "links": { "repository": "https://github.com/someone/TopicPlugin" },
+                "compatibility": { "abiVersion": 1 },
+                "install": { "layout": "plugins-root", "entryDll": "TopicPlugin.dll" }
+              }
+            }
+          ]
+        })",
+        ""
+    };
+    http.routes["https://raw.githubusercontent.com/crested-ezios/GakuAutoTools/main/assets/icon.svg"] = {
+        200, "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>", ""
+    };
+    http.routes[kModDirectoryCatalogUrl] = {
+        200,
+        R"({
+          "projects": [
+            {
+              "name": "OldGakuHelper",
+              "fullName": "legacy/OldGakuHelper",
+              "description": "Mentions GakuLoader compatibility in legacy builds"
+            },
+            {
+              "name": "PlainMod",
+              "fullName": "other/PlainMod",
+              "description": "Standalone mod"
+            }
+          ]
+        })",
+        ""
+    };
+    http.routes[kModDirectoryReadmeUrl] = {200, "", ""};
+
+    MarketConfig cfg;
+    const auto res = RefreshCatalogFromNetwork(http, cfg, dataRoot, false, true);
+    const CatalogEntry* autoTools = nullptr;
+    const CatalogEntry* topicPkg = nullptr;
+    const CatalogEntry* oldHelper = nullptr;
+    const CatalogEntry* plainMod = nullptr;
+    for (const auto& e : res.entries) {
+        if (e.manifest.id == "gaku.autotools") autoTools = &e;
+        if (e.manifest.id == "someone.topic-plugin") topicPkg = &e;
+        if (e.repoFullName == "legacy/OldGakuHelper") oldHelper = &e;
+        if (e.repoFullName == "other/PlainMod") plainMod = &e;
+    }
+
+    CHECK(autoTools != nullptr);
+    // Even if curated entry tried distributionChannel="community", only Gaku-Mod-Tools/* gets Community!
+    CHECK(autoTools->distributionChannel == DistributionChannel::Author);
+    CHECK(autoTools->resultCategory == ResultCategory::Reviewed);
+    CHECK(autoTools->cachedIconDataUrl.rfind("data:image/svg+xml;base64,", 0) == 0);
+
+    CHECK(topicPkg != nullptr);
+    CHECK(topicPkg->resultCategory == ResultCategory::UnreviewedPlugin);
+    CHECK(topicPkg->unconfirmedCompatibility == false);
+
+    CHECK(oldHelper != nullptr);
+    CHECK(oldHelper->resultCategory == ResultCategory::PotentialCompatible);
+    CHECK(oldHelper->unconfirmedCompatibility == true);
+
+    CHECK(plainMod != nullptr);
+    CHECK(plainMod->resultCategory == ResultCategory::OtherMod);
+    CHECK(plainMod->unconfirmedCompatibility == true);
+
+    // 4. Config persistence keeps resultTypes defaults and custom toggles
+    cfg.showOtherMods = true;
+    cfg.showUnreviewedPlugins = false;
+    std::string cfgErr;
+    CHECK(SaveConfig(dataRoot, cfg, cfgErr));
+    MarketConfig reloadedCfg;
+    CHECK(LoadConfig(dataRoot, reloadedCfg));
+    CHECK(reloadedCfg.showReviewedPlugins == true);
+    CHECK(reloadedCfg.showUnreviewedPlugins == false);
+    CHECK(reloadedCfg.showPotentialCompatible == true);
+    CHECK(reloadedCfg.showOtherMods == true);
+
+    // 5. Verify official seed titles have no localized suffixes, multi-link Mod-Directory keeps Gitee URL & repo names,
+    //    and lenient VRify/Localify manifests preserve repository names cleanly.
+    const auto seedItems = BuildOfficialSeedItems();
+    for (const auto& [sm, ssrc] : seedItems) {
+        CHECK(sm.localizedNames.empty());
+        if (sm.id == "gakuloader.core") CHECK(sm.name == "GakuLoader");
+        if (sm.id == "gaku.market") CHECK(sm.name == "GakuMarket");
+    }
+
+    const std::string vrLangBarReadme = R"(
+**English** | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md)
+
+# gakumas-VRify
+
+An unofficial VR mod for Gakuen IDOLM@STER.
+)";
+    CHECK(ExtractFirstReadmeBodyLine(vrLangBarReadme) == "An unofficial VR mod for Gakuen IDOLM@STER.");
+
+    const std::string localifyMd = R"(
+## 项目索引
+
+### 本地化与增强
+| [gkms-localify-dmm](https://git.chinosk6.cn/chinosk/gkms-localify-dmm) / [GakuLoader 插件版 (hosted)](https://gitee.com/Abstergo_Ezios/gkms-localify-dmm) | 本地化与增强模组（含 GakuLoader 插件版分支）。 | — | 2026-12-01 |
+| [gakumas-VRify](https://github.com/KagaminTheMirror/gakumas-VRify) / [crested-ezios Plugin Fork](https://github.com/crested-ezios/gakumas-VRify) | 非官方 VR 模组（含 GakuLoader 插件集成复刻）。 | — | 2026-12-01 |
+)";
+    std::vector<ModDirectoryEntry> localifyEntries;
+    std::string localifyErr;
+    CHECK(ParseModDirectoryReadmeText(localifyMd, localifyEntries, localifyErr));
+    const ModDirectoryEntry* giteeLocalify = nullptr;
+    const ModDirectoryEntry* upstreamVr = nullptr;
+    for (const auto& e : localifyEntries) {
+        if (e.repoFullName == "Abstergo_Ezios/gkms-localify-dmm") giteeLocalify = &e;
+        if (e.repoFullName == "KagaminTheMirror/gakumas-VRify") upstreamVr = &e;
+    }
+    CHECK(giteeLocalify != nullptr);
+    CHECK(giteeLocalify->name == "gkms-localify-dmm");
+    CHECK(giteeLocalify->repositoryUrl == "https://gitee.com/Abstergo_Ezios/gkms-localify-dmm");
+    CHECK(upstreamVr != nullptr);
+    CHECK(upstreamVr->hasGakuLoaderHint == false);
+
+    PluginManifest vrLenient;
+    std::string vrLenErr;
+    CHECK(ParseLenientManifestJsonText(
+        R"json({"id":"gaku.vrify","name":"GakuVRify","localizedNames":{"zh-Hans":"GakuVRify (OpenXR VR)"},"install":{"layout":"plugins-root","entryDll":"GakuVRify.dll"}})json",
+        "crested-ezios/gakumas-VRify", vrLenient, vrLenErr));
+    CHECK(vrLenient.name == "gakumas-VRify");
+    CHECK(vrLenient.localizedNames.empty());
+}
+
 } // namespace
 
 int main() {
@@ -2042,6 +3107,14 @@ int main() {
     RUN_TEST(TestPhase1UninstallReverseDepsAndForce);
     RUN_TEST(TestPhase2RevisionContractAndAbi);
     RUN_TEST(TestPhase3CompanionComponent);
+    RUN_TEST(TestModDirectoryParsingAndFiltering);
+    RUN_TEST(TestLenientManifestAndStrictBoundary);
+    RUN_TEST(TestModDirectorySynthesisDedupAndForkAlignment);
+    RUN_TEST(TestEmptyEntryDllStagingInferenceAndBlocking);
+    RUN_TEST(TestCrossRepoRegistryNormalizationAndDiagnostics);
+    RUN_TEST(TestGakuRevisionDerivationAndGiteeProvider);
+    RUN_TEST(TestUnmanagedOriginAndLoaderArchiveDocs);
+    RUN_TEST(TestSummaryPriorityIconsAndClassification);
 
     std::cout << "GakuMarket native tests: " << g_passed << " passed, " << g_failed << " failed.\n";
     return g_failed == 0 ? 0 : 1;

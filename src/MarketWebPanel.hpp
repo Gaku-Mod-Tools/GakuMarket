@@ -183,6 +183,7 @@ private:
     bool busy_{false};
     std::string activeJobKind_;
     std::vector<PendingJobNotice> pendingNotices_;
+    std::optional<PendingJobNotice> lastJobNotice_;
     std::vector<PendingDetailEvent> pendingDetailEvents_;
 
     std::string lastStateJson_;

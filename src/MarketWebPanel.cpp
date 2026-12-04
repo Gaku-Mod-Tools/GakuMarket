@@ -74,8 +74,8 @@ json SerializeCatalogEntry(const CatalogEntry& e, bool includeDocs, const Market
     j["revision"] = OptionalRevisionToJson(e.manifest.revision);
     j["icon"] = e.manifest.icon;
     j["iconDark"] = e.manifest.iconDark;
-    j["iconUrl"] = rewriteIcon(e.iconUrl);
-    j["iconDarkUrl"] = rewriteIcon(e.iconDarkUrl);
+    j["iconUrl"] = !e.cachedIconDataUrl.empty() ? e.cachedIconDataUrl : rewriteIcon(e.iconUrl);
+    j["iconDarkUrl"] = !e.cachedIconDarkUrl.empty() ? e.cachedIconDarkUrl : rewriteIcon(e.iconDarkUrl);
     j["authors"] = e.manifest.authors;
     j["maintainers"] = e.manifest.maintainers;
     j["license"] = e.manifest.license;
@@ -129,6 +129,8 @@ json SerializeCatalogEntry(const CatalogEntry& e, bool includeDocs, const Market
     j["reviewStatus"] = ReviewStatusToString(e.reviewStatus);
     j["hasRelease"] = e.hasRelease;
     j["unreviewed"] = e.unreviewed;
+    j["resultCategory"] = ResultCategoryToString(e.resultCategory);
+    j["unconfirmedCompatibility"] = e.unconfirmedCompatibility;
 
     j["withdrawn"] = {
         {"withdrawn", e.withdrawn.withdrawn},
@@ -360,7 +362,9 @@ void Bridge::EnqueueJob(
             std::lock_guard<std::mutex> lock(stateMutex_);
             busy_ = false;
             activeJobKind_.clear();
-            pendingNotices_.push_back({jobId, kind, ok, msg});
+            PendingJobNotice notice{jobId, kind, ok, msg};
+            lastJobNotice_ = notice;
+            pendingNotices_.push_back(std::move(notice));
         }
         stateDirty_.store(true, std::memory_order_release);
     };
@@ -618,7 +622,12 @@ std::string Bridge::BuildSnapshotJson() {
             {"isAuxiliary", lp.isAuxiliary},
             {"hasWebPanel", lp.hasWebPanel},
             {"hasImGuiPanel", lp.hasImGuiPanel},
-            {"statusReason", lp.statusReason}
+            {"statusReason", lp.statusReason},
+            {"runtimeRepositoryUrl", lp.runtimeRepositoryUrl},
+            {"runtimeReleaseUrl", lp.runtimeReleaseUrl},
+            {"runtimeMaintainers", lp.runtimeMaintainers},
+            {"peFileVersion", lp.peFileVersion},
+            {"versionSource", lp.versionSource.empty() ? (lp.version.empty() ? "unknown" : "plugin-abi") : lp.versionSource}
         };
         const InstallReceipt* matchedRec = nullptr;
         if (!lp.pluginId.empty()) {
@@ -738,6 +747,12 @@ std::string Bridge::BuildSnapshotJson() {
         {"hasGithubPat", !config_.githubPat.empty()},
         {"autoStageOfficial", config_.autoStageOfficial},
         {"includeGithubDiscovered", config_.includeGithubDiscovered},
+        {"resultTypes", {
+            {"reviewed", config_.showReviewedPlugins},
+            {"unreviewedPlugin", config_.showUnreviewedPlugins},
+            {"potentialCompatible", config_.showPotentialCompatible},
+            {"otherMod", config_.showOtherMods}
+        }},
         {"defaultChannel", ChannelToString(config_.defaultChannel)},
         {"snapshotMaxAgeHours", config_.snapshotMaxAgeHours}
     };
@@ -766,6 +781,14 @@ std::string Bridge::BuildSnapshotJson() {
         {"active", busy_},
         {"jobKind", activeJobKind_}
     };
+    if (lastJobNotice_.has_value()) {
+        doc["lastJobNotice"] = {
+            {"jobId", lastJobNotice_->jobId},
+            {"kind", lastJobNotice_->kind},
+            {"ok", lastJobNotice_->ok},
+            {"message", lastJobNotice_->message}
+        };
+    }
     doc["appearance"] = json::parse(BuildAppearanceJson());
     return doc.dump();
 }
@@ -985,11 +1008,22 @@ CmdResult Bridge::Dispatch(const std::string& method, const std::string& paramsJ
                         for (const auto& [k, v] : found.readmeByLang) {
                             e.readmeByLang[k] = v;
                         }
+                        for (const auto& [k, v] : found.readmeLinesByLang) {
+                            if (!v.empty()) e.readmeLinesByLang[k] = v;
+                        }
                         for (const auto& al : found.attemptedReadmeLangs) {
                             if (std::find(e.attemptedReadmeLangs.begin(), e.attemptedReadmeLangs.end(), al) ==
                                 e.attemptedReadmeLangs.end()) {
                                 e.attemptedReadmeLangs.push_back(al);
                             }
+                        }
+                        e.resultCategory = found.resultCategory;
+                        e.unconfirmedCompatibility = found.unconfirmedCompatibility;
+                        if (!found.manifest.summary.empty()) {
+                            e.manifest.summary = found.manifest.summary;
+                        }
+                        for (const auto& [k, v] : found.manifest.localizedSummaries) {
+                            if (!v.empty()) e.manifest.localizedSummaries[k] = v;
                         }
                         if (!found.changelog.empty()) e.changelog = found.changelog;
                         if (found.changelogFetched) e.changelogFetched = true;
@@ -1486,6 +1520,23 @@ CmdResult Bridge::Dispatch(const std::string& method, const std::string& paramsJ
         }
         if (params.contains("includeGithubDiscovered") && params["includeGithubDiscovered"].is_boolean()) {
             config_.includeGithubDiscovered = params["includeGithubDiscovered"].get<bool>();
+        }
+        if (params.contains("resultTypes") && params["resultTypes"].is_object()) {
+            const auto& rt = params["resultTypes"];
+            if (rt.contains("reviewed") && rt["reviewed"].is_boolean()) {
+                config_.showReviewedPlugins = rt["reviewed"].get<bool>();
+            }
+            if (rt.contains("unreviewedPlugin") && rt["unreviewedPlugin"].is_boolean()) {
+                config_.showUnreviewedPlugins = rt["unreviewedPlugin"].get<bool>();
+            }
+            if (rt.contains("potentialCompatible") && rt["potentialCompatible"].is_boolean()) {
+                config_.showPotentialCompatible = rt["potentialCompatible"].get<bool>();
+            }
+            if (rt.contains("otherMod") && rt["otherMod"].is_boolean()) {
+                config_.showOtherMods = rt["otherMod"].get<bool>();
+            }
+            config_.includeGithubDiscovered =
+                config_.showUnreviewedPlugins || config_.showPotentialCompatible || config_.showOtherMods;
         }
         if (params.contains("defaultChannel") && params["defaultChannel"].is_string()) {
             config_.defaultChannel = ChannelFromString(params["defaultChannel"].get<std::string>());

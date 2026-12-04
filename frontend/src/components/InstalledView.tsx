@@ -8,15 +8,18 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Switch } from '@/components/ui/switch'
 import { pickLocalizedText, t, tf } from '@/i18n'
 import {
+  comparePackageVersion,
   compareSemVer,
   findCatalogMatchForLocal,
   findCatalogMatchForReceipt,
   formatVersionWithRevision,
   hasPackageUpdate,
   matchesInstalledReceipt,
+  parseGakuDerivedRevision,
+  resolveLocalOriginState,
   selectCandidateRelease,
 } from '@/lib/catalogUtils'
-import type { CatalogEntry, InstallReceipt, MarketSnapshot, ReleaseChannel, UiLanguage } from '@/protocol'
+import type { CatalogEntry, InstallReceipt, LocalPluginInfo, MarketSnapshot, ReleaseChannel, UiLanguage } from '@/protocol'
 import { marketStore } from '@/store'
 import { MarkdownView } from './MarkdownView'
 import { ChannelReviewBadges } from './TrustBadge'
@@ -60,6 +63,7 @@ interface InstalledPackageItem {
   isComponent: boolean
   canUninstall: boolean
   rec?: InstallReceipt
+  lp?: LocalPluginInfo
   matchedEntry?: CatalogEntry
 }
 
@@ -99,6 +103,7 @@ function buildInstalledSections(snapshot: MarketSnapshot, lang: UiLanguage): {
       isComponent,
       canUninstall: lp.pluginId !== 'gakuloader.core' && !lp.isAuxiliary,
       rec,
+      lp,
       matchedEntry,
     }
     if (isComponent) {
@@ -169,35 +174,60 @@ export function InstalledView({ snapshot }: { snapshot: MarketSnapshot }) {
   const [pendingUpdate, setPendingUpdate] = React.useState<PendingUpdateTarget | null>(null)
 
   const renderInstalledRow = (item: InstalledPackageItem, rowTestId?: string) => {
-    const { targetId, displayName, dllFilename, installedVer, installedRev, subVersion, isComponent, canUninstall, rec, matchedEntry } = item
+    const { targetId, displayName, dllFilename, installedVer, installedRev, subVersion, isComponent, canUninstall, rec, lp, matchedEntry } = item
     const pref = targetId ? snapshot.packagePrefs[targetId] : undefined
     const channel = pref?.channel ?? snapshot.settings.defaultChannel
     const candidateRel = matchedEntry ? selectCandidateRelease(matchedEntry, channel, pref?.pinnedVersion) : undefined
-    const sameOrigin = Boolean(
-      matchedEntry && (matchedEntry.id === 'gakuloader.core' || matchesInstalledReceipt(matchedEntry, rec)),
-    )
+    const originState = resolveLocalOriginState(lp, matchedEntry, rec)
+    const sameOrigin = originState === 'managed-same-origin'
+    const isUnmanaged =
+      originState === 'unmanaged-origin-known' ||
+      originState === 'unmanaged-origin-unknown' ||
+      originState === 'unmanaged-cross-origin'
+    const isCrossOrigin = originState === 'managed-cross-origin' || originState === 'unmanaged-cross-origin'
     const hasUpdate = Boolean(
-      matchedEntry &&
+      sameOrigin &&
+        matchedEntry &&
         candidateRel &&
         hasPackageUpdate({
-          sameOrigin,
+          sameOrigin: true,
           currentVersion: installedVer,
           currentRevision: installedRev,
           candidateVersion: candidateRel.version,
           candidateRevision: candidateRel.revision,
         }),
     )
-    const isSameSemVerBump = Boolean(
-      hasUpdate && candidateRel && installedVer && compareSemVer(installedVer, candidateRel.version) === 0,
+    const candidateIsNewerForTakeover = Boolean(
+      isUnmanaged &&
+        matchedEntry &&
+        candidateRel &&
+        (!installedVer ||
+          comparePackageVersion(installedVer, installedRev, candidateRel.version, candidateRel.revision) < 0 ||
+          (parseGakuDerivedRevision(candidateRel.version) !== null &&
+            parseGakuDerivedRevision(installedVer) === null &&
+            installedRev == null)),
     )
-    const staged = snapshot.stagedOperations.some((s) => s.packageId === targetId)
+    const canOfferTakeoverOrSwitch = Boolean(
+      !sameOrigin && matchedEntry && candidateRel && matchedEntry.id !== 'gakuloader.core',
+    )
+    const isSameSemVerBump = Boolean(
+      (hasUpdate || candidateIsNewerForTakeover) &&
+        candidateRel &&
+        installedVer &&
+        compareSemVer(installedVer, candidateRel.version) === 0,
+    )
+    const staged = snapshot.stagedOperations.some((s) => s.packageId === targetId || (matchedEntry && s.packageId === matchedEntry.id))
     const versionText = installedVer
       ? formatVersionWithRevision(installedVer, installedRev, { showZero: isSameSemVerBump })
-      : 'v?'
+      : t(lang, 'versionUnknownLabel')
+    const versionSubNote =
+      lp?.versionSource === 'pe-resource' && installedVer ? t(lang, 'peVersionTag') : ''
     const updateBadgeLabel =
       isSameSemVerBump && candidateRel
         ? `${t(lang, 'updateAvailableBadge')}: ${formatVersionWithRevision(candidateRel.version, candidateRel.revision, { showZero: true })}`
-        : t(lang, 'updateAvailableBadge')
+        : candidateRel && !hasUpdate && candidateIsNewerForTakeover
+          ? `${t(lang, 'updateAvailableBadge')}: ${formatVersionWithRevision(candidateRel.version, candidateRel.revision)}`
+          : t(lang, 'updateAvailableBadge')
 
     return (
       <div
@@ -213,7 +243,22 @@ export function InstalledView({ snapshot }: { snapshot: MarketSnapshot }) {
                 {t(lang, 'componentBadge')}
               </Badge>
             )}
-            {matchedEntry ? (
+            {originState === 'unmanaged-origin-known' && (
+              <Badge variant="outline" data-testid={`installed-unmanaged-badge-${targetId}`}>
+                {t(lang, 'unmanagedOriginKnownBadge')}
+              </Badge>
+            )}
+            {originState === 'unmanaged-origin-unknown' && (
+              <Badge variant="outline" data-testid={`installed-unmanaged-badge-${targetId}`}>
+                {t(lang, 'unmanagedOriginUnknownBadge')}
+              </Badge>
+            )}
+            {isCrossOrigin && (
+              <Badge variant="warning" data-testid={`installed-cross-origin-badge-${targetId}`}>
+                {t(lang, 'crossOriginBadge')}
+              </Badge>
+            )}
+            {matchedEntry && originState !== 'unmanaged-origin-unknown' && !isCrossOrigin ? (
               <ChannelReviewBadges
                 channel={matchedEntry.distributionChannel}
                 reviewStatus={matchedEntry.reviewStatus}
@@ -222,20 +267,21 @@ export function InstalledView({ snapshot }: { snapshot: MarketSnapshot }) {
                 lang={lang}
                 testIdSuffix={`installed-${targetId}`}
               />
-            ) : (
+            ) : rec ? (
               <ChannelReviewBadges
-                channel={rec?.originTier === 'official' ? 'community' : 'author'}
+                channel={rec.originTier === 'official' ? 'community' : 'author'}
                 reviewStatus={
-                  rec?.originTier === 'official' || rec?.originTier === 'curated' ? 'reviewed' : 'unreviewed'
+                  rec.originTier === 'official' || rec.originTier === 'curated' ? 'reviewed' : 'unreviewed'
                 }
                 lang={lang}
                 testIdSuffix={`installed-${targetId}`}
               />
-            )}
+            ) : null}
           </div>
           <div className="flex flex-wrap items-center gap-1.5 text-gaku-xs text-muted-foreground">
             <span className="font-mono tabular-nums">
               {versionText}
+              {versionSubNote ? ` (${versionSubNote})` : ''}
               {subVersion ? ` (${subVersion})` : ''}
               {dllFilename ? ` · ${dllFilename}` : ''}
             </span>
@@ -243,17 +289,24 @@ export function InstalledView({ snapshot }: { snapshot: MarketSnapshot }) {
               <Badge variant="default" data-testid={`installed-staged-badge-${targetId}`}>
                 {t(lang, 'stagedBadge')}
               </Badge>
-            ) : hasUpdate ? (
+            ) : hasUpdate || candidateIsNewerForTakeover ? (
               <Badge variant="outline" data-testid={`installed-update-badge-${targetId}`}>
                 {updateBadgeLabel}
               </Badge>
             ) : null}
           </div>
-          {rec && (
+          {rec ? (
             <div className="text-gaku-micro text-muted-foreground">
               {t(lang, 'originLabel')}:{' '}
               <span className="font-mono">{rec.repoFullName || rec.originFeedId}</span> ·{' '}
               {tf(lang, 'ownedFileCount', { count: rec.ownedFiles.length })}
+            </div>
+          ) : (
+            <div className="text-gaku-micro text-muted-foreground">
+              {t(lang, 'originLabel')}:{' '}
+              <span className="font-mono">
+                {lp?.runtimeRepositoryUrl || t(lang, 'originUnknownLabel')}
+              </span>
             </div>
           )}
         </div>
@@ -287,6 +340,30 @@ export function InstalledView({ snapshot }: { snapshot: MarketSnapshot }) {
             >
               <RiDownload2Fill className="size-3.5" />
               {t(lang, 'updateBtn')}
+            </Button>
+          )}
+          {!hasUpdate && canOfferTakeoverOrSwitch && matchedEntry && (
+            <Button
+              type="button"
+              variant={isCrossOrigin ? 'outline' : 'secondary'}
+              size="sm"
+              disabled={snapshot.busy.active}
+              onClick={() => {
+                void marketStore.openDetail(matchedEntry.id, matchedEntry.repoFullName)
+                void marketStore.planInstall(matchedEntry.id, {
+                  repoFullName: matchedEntry.repoFullName,
+                  channel,
+                  version: pref?.pinnedVersion || undefined,
+                })
+              }}
+              data-testid={`installed-takeover-btn-${targetId}`}
+            >
+              <RiDownload2Fill className="size-3.5" />
+              {isCrossOrigin
+                ? t(lang, 'replaceBtn')
+                : candidateIsNewerForTakeover
+                  ? t(lang, 'takeoverUpdateBtn')
+                  : t(lang, 'takeoverBtn')}
             </Button>
           )}
           {canUninstall && (

@@ -76,6 +76,30 @@ inline ReviewStatus ReviewStatusFromString(const std::string& s) {
     return (s == "reviewed") ? ReviewStatus::Reviewed : ReviewStatus::Unreviewed;
 }
 
+enum class ResultCategory {
+    Reviewed = 0,
+    UnreviewedPlugin = 1,
+    PotentialCompatible = 2,
+    OtherMod = 3,
+};
+
+inline const char* ResultCategoryToString(ResultCategory cat) {
+    switch (cat) {
+    case ResultCategory::Reviewed: return "reviewed";
+    case ResultCategory::UnreviewedPlugin: return "unreviewed-plugin";
+    case ResultCategory::PotentialCompatible: return "potential-compatible";
+    case ResultCategory::OtherMod: return "other-mod";
+    }
+    return "unreviewed-plugin";
+}
+
+inline ResultCategory ResultCategoryFromString(const std::string& s) {
+    if (s == "reviewed") return ResultCategory::Reviewed;
+    if (s == "potential-compatible") return ResultCategory::PotentialCompatible;
+    if (s == "other-mod") return ResultCategory::OtherMod;
+    return ResultCategory::UnreviewedPlugin;
+}
+
 enum class ProxyMode {
     System = 0,
     Direct = 1,
@@ -125,6 +149,10 @@ struct MarketConfig {
     std::string githubPat; // NEVER sent to mirrors!
     bool autoStageOfficial{true};
     bool includeGithubDiscovered{true};
+    bool showReviewedPlugins{true};
+    bool showUnreviewedPlugins{true};
+    bool showPotentialCompatible{true};
+    bool showOtherMods{false};
     ReleaseChannel defaultChannel{ReleaseChannel::Stable};
     uint32_t snapshotMaxAgeHours{48};
     std::vector<CustomFeedSubscription> customFeeds;
@@ -242,6 +270,11 @@ struct ProvenanceSource {
     std::optional<UpstreamInfo> upstream;
     std::vector<ReleaseAssetInfo> releases;
     bool hasRelease{false};
+    bool hasPluginManifest{false};
+    bool hasPluginTopic{false};
+    bool mentionsGakuLoader{false};
+    std::string repoAbout;
+    std::map<std::string, std::string> readmeLinesByLang;
 };
 
 struct WithdrawnInfo {
@@ -275,6 +308,10 @@ struct CatalogEntry {
     std::vector<ReleaseAssetInfo> releases;
     bool hasRelease{false};
     bool unreviewed{false};
+    ResultCategory resultCategory{ResultCategory::UnreviewedPlugin};
+    bool unconfirmedCompatibility{false};
+    std::string repoAbout;
+    std::map<std::string, std::string> readmeLinesByLang;
     WithdrawnInfo withdrawn;
     CompatibilityInfo compatibility;
     std::map<std::string, std::string> readmeByLang; // "zh-CN", "zh-TW", "en", "ja", "default"
@@ -291,6 +328,8 @@ struct CatalogEntry {
     std::string updatedAtUtc;
     std::string iconUrl;
     std::string iconDarkUrl;
+    std::string cachedIconDataUrl;
+    std::string cachedIconDarkUrl;
 };
 
 struct InstallReceipt {
@@ -330,6 +369,11 @@ struct LocalPluginInfo {
     bool hasWebPanel{false};
     bool hasImGuiPanel{false};
     std::string statusReason;
+    std::string runtimeRepositoryUrl;
+    std::string runtimeReleaseUrl;
+    std::vector<std::string> runtimeMaintainers;
+    std::string peFileVersion;
+    std::string versionSource; // "plugin-abi" | "pe-resource" | "unknown"
     std::optional<InstallReceipt> receipt;
 };
 

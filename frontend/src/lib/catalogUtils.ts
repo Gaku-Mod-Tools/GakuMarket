@@ -10,20 +10,64 @@ import type {
   UiLanguage,
 } from '@/protocol'
 
+export function extractRepoHost(repoOrUrl?: string): string {
+  if (!repoOrUrl) return ''
+  const lower = repoOrUrl.trim().toLowerCase()
+  if (lower.startsWith('https://github.com/') || lower.startsWith('http://github.com/')) {
+    return 'github.com'
+  }
+  if (lower.startsWith('https://gitee.com/') || lower.startsWith('http://gitee.com/')) {
+    return 'gitee.com'
+  }
+  return ''
+}
+
 export function normalizeRepoFullName(repoOrUrl?: string): string {
   if (!repoOrUrl) return ''
   const trimmed = repoOrUrl.trim()
   if (!trimmed) return ''
-  const ghPrefix = 'https://github.com/'
-  if (trimmed.toLowerCase().startsWith(ghPrefix)) {
-    const rest = trimmed.slice(ghPrefix.length)
-    const parts = rest.split(/[/?#]/).filter(Boolean)
-    if (parts.length >= 2) {
-      return `${parts[0]}/${parts[1]}`.toLowerCase()
+  for (const prefix of ['https://github.com/', 'http://github.com/', 'https://gitee.com/', 'http://gitee.com/']) {
+    if (trimmed.toLowerCase().startsWith(prefix)) {
+      const rest = trimmed.slice(prefix.length)
+      const parts = rest.split(/[/?#]/).filter(Boolean)
+      if (parts.length >= 2) {
+        return `${parts[0]}/${parts[1].replace(/\.git$/i, '')}`.toLowerCase()
+      }
+      return ''
     }
-    return ''
   }
   return trimmed.toLowerCase()
+}
+
+export function sameRepoIdentity(
+  repoA?: string,
+  urlA?: string,
+  repoB?: string,
+  urlB?: string,
+): boolean {
+  const nameA = normalizeRepoFullName(repoA || urlA)
+  const nameB = normalizeRepoFullName(repoB || urlB)
+  if (!nameA || !nameB) return false
+  if (nameA !== nameB) return false
+  const hostA = extractRepoHost(urlA || repoA)
+  const hostB = extractRepoHost(urlB || repoB)
+  if (hostA && hostB && hostA !== hostB) return false
+  return true
+}
+
+export function parseGakuDerivedRevision(ver?: string | null): number | null {
+  if (!ver) return null
+  const plusIdx = ver.indexOf('+')
+  if (plusIdx < 0 || plusIdx + 1 >= ver.length) return null
+  const parts = ver.slice(plusIdx + 1).split('.')
+  for (let i = 0; i + 1 < parts.length; i++) {
+    if (parts[i].toLowerCase() !== 'gaku') continue
+    if (!/^\d+$/.test(parts[i + 1])) return null
+    const n = Number(parts[i + 1])
+    if (Number.isInteger(n) && n >= 0 && n <= 0xffffffff) return n
+    return null
+  }
+  return null
 }
 
 export function getEntryKey(entry: Pick<CatalogEntry, 'id' | 'entryKey' | 'repoFullName' | 'repositoryUrl'>): string {
@@ -72,7 +116,7 @@ export function matchesInstalledReceipt(entry: CatalogEntry, receipt: InstallRec
   const recRepo = normalizeRepoFullName(receipt.repoFullName || receipt.repositoryUrl)
   const entRepo = normalizeRepoFullName(entry.repoFullName || entry.repositoryUrl)
   if (recRepo && entRepo) {
-    return recRepo === entRepo
+    return sameRepoIdentity(receipt.repoFullName, receipt.repositoryUrl, entry.repoFullName, entry.repositoryUrl)
   }
   return true
 }
@@ -453,18 +497,179 @@ export function findCatalogMatchForReceipt(
   return catalog.find((c) => c.id === receipt.packageId)
 }
 
+export type LocalOriginState =
+  | 'managed-same-origin'
+  | 'managed-cross-origin'
+  | 'unmanaged-origin-known'
+  | 'unmanaged-cross-origin'
+  | 'unmanaged-origin-unknown'
+
+export function resolveLocalOriginState(
+  lp: LocalPluginInfo | undefined,
+  matchedEntry: CatalogEntry | undefined,
+  receipt: InstallReceipt | undefined,
+): LocalOriginState {
+  if (receipt) {
+    return matchedEntry && !matchesInstalledReceipt(matchedEntry, receipt)
+      ? 'managed-cross-origin'
+      : 'managed-same-origin'
+  }
+  if (matchedEntry?.id === 'gakuloader.core') {
+    return 'managed-same-origin'
+  }
+  if (lp?.runtimeRepositoryUrl && matchedEntry) {
+    return sameRepoIdentity('', lp.runtimeRepositoryUrl, matchedEntry.repoFullName, matchedEntry.repositoryUrl)
+      ? 'unmanaged-origin-known'
+      : 'unmanaged-cross-origin'
+  }
+  return 'unmanaged-origin-unknown'
+}
+
 export function findCatalogMatchForLocal(
   lp: LocalPluginInfo,
   catalog: CatalogEntry[],
   receipt?: InstallReceipt,
 ): CatalogEntry | undefined {
-  if (!lp.pluginId) return undefined
-  const recRepo = normalizeRepoFullName(receipt?.repoFullName || receipt?.repositoryUrl)
-  if (recRepo) {
-    const exact = catalog.find(
-      (c) => c.id === lp.pluginId && normalizeRepoFullName(c.repoFullName || c.repositoryUrl) === recRepo,
-    )
-    if (exact) return exact
+  if (receipt) {
+    const byRec = findCatalogMatchForReceipt(receipt, catalog)
+    if (byRec) return byRec
   }
-  return catalog.find((c) => c.id === lp.pluginId)
+  if (lp.pluginId) {
+    if (lp.runtimeRepositoryUrl) {
+      const runtimeExact = catalog.find(
+        (c) => c.id === lp.pluginId && sameRepoIdentity(c.repoFullName, c.repositoryUrl, '', lp.runtimeRepositoryUrl),
+      )
+      if (runtimeExact) return runtimeExact
+    }
+    const recRepo = normalizeRepoFullName(receipt?.repoFullName || receipt?.repositoryUrl)
+    if (recRepo) {
+      const exact = catalog.find(
+        (c) => c.id === lp.pluginId && sameRepoIdentity(c.repoFullName, c.repositoryUrl, receipt?.repoFullName, receipt?.repositoryUrl),
+      )
+      if (exact) return exact
+    }
+    const byId = catalog.filter((c) => c.id === lp.pluginId)
+    if (byId.length > 0) {
+      const rank: Record<string, number> = {
+        official: 0,
+        curated: 1,
+        'custom-feed': 2,
+        'github-discovered': 3,
+        'local-manual': 4,
+      }
+      return [...byId].sort((a, b) => (rank[a.primaryTier] ?? 9) - (rank[b.primaryTier] ?? 9))[0]
+    }
+    return undefined
+  }
+  // Component without GakuPlugin_Query: allow filename candidate match ONLY (never origin proof)
+  if (lp.dllFilename) {
+    const dllLower = lp.dllFilename.toLowerCase()
+    const compMatches = catalog.filter(
+      (c) => c.kind === 'component' && Boolean(c.entryDll) && c.entryDll.toLowerCase() === dllLower,
+    )
+    if (compMatches.length > 0) {
+      const rank: Record<string, number> = {
+        official: 0,
+        curated: 1,
+        'custom-feed': 2,
+        'github-discovered': 3,
+        'local-manual': 4,
+      }
+      return [...compMatches].sort((a, b) => (rank[a.primaryTier] ?? 9) - (rank[b.primaryTier] ?? 9))[0]
+    }
+  }
+  return undefined
+}
+
+export interface CatalogEntryLocalMatch {
+  receipt?: InstallReceipt
+  localPlugin?: LocalPluginInfo
+  isSameRepoInstalled: boolean
+  isUnmanagedLocalMatch: boolean
+  hasConflictingInstall: boolean
+  installedVersion: string
+  installedRevision?: number | null
+}
+
+export function findLocalMatchForCatalogEntry(
+  entry: CatalogEntry,
+  snapshot: MarketSnapshot,
+): CatalogEntryLocalMatch {
+  const receipt = snapshot.receipts[entry.id]
+  const entryKey = getEntryKey(entry)
+
+  if (entry.id === 'gakuloader.core') {
+    const sameRepo = !receipt || matchesInstalledReceipt(entry, receipt)
+    return {
+      receipt,
+      isSameRepoInstalled: sameRepo,
+      isUnmanagedLocalMatch: false,
+      hasConflictingInstall: Boolean(receipt && !matchesInstalledReceipt(entry, receipt)),
+      installedVersion: snapshot.host.loaderVersion,
+      installedRevision:
+        receipt?.version === snapshot.host.loaderVersion ? receipt?.revision : undefined,
+    }
+  }
+
+  if (receipt) {
+    const matchedReceiptLp = snapshot.localPlugins.find(
+      (lp) =>
+        (lp.pluginId && lp.pluginId === entry.id) ||
+        (entry.entryDll && lp.dllFilename.toLowerCase() === entry.entryDll.toLowerCase()),
+    )
+    const sameRepo = matchesInstalledReceipt(entry, receipt)
+    return {
+      receipt,
+      localPlugin: matchedReceiptLp,
+      isSameRepoInstalled: sameRepo,
+      isUnmanagedLocalMatch: false,
+      hasConflictingInstall: !sameRepo,
+      installedVersion: matchedReceiptLp?.version || receipt.version,
+      installedRevision:
+        matchedReceiptLp?.revision ??
+        (!matchedReceiptLp?.version || matchedReceiptLp.version === receipt.version
+          ? receipt.revision
+          : undefined),
+    }
+  }
+
+  let matchedLocal: LocalPluginInfo | undefined
+  let conflictLocal: LocalPluginInfo | undefined
+  for (const lp of snapshot.localPlugins) {
+    const matchedEntry = findCatalogMatchForLocal(lp, snapshot.catalog)
+    if (matchedEntry && getEntryKey(matchedEntry) === entryKey) {
+      matchedLocal = lp
+      break
+    }
+    if (
+      (lp.pluginId && lp.pluginId === entry.id) ||
+      (entry.kind === 'component' &&
+        entry.entryDll &&
+        lp.dllFilename.toLowerCase() === entry.entryDll.toLowerCase())
+    ) {
+      conflictLocal = lp
+    }
+  }
+
+  if (matchedLocal) {
+    const originState = resolveLocalOriginState(matchedLocal, entry, undefined)
+    const isCross = originState === 'unmanaged-cross-origin'
+    return {
+      localPlugin: matchedLocal,
+      isSameRepoInstalled: false,
+      isUnmanagedLocalMatch: !isCross,
+      hasConflictingInstall: isCross,
+      installedVersion: matchedLocal.version || matchedLocal.peFileVersion || '',
+      installedRevision: matchedLocal.revision,
+    }
+  }
+
+  return {
+    localPlugin: conflictLocal,
+    isSameRepoInstalled: false,
+    isUnmanagedLocalMatch: false,
+    hasConflictingInstall: Boolean(conflictLocal),
+    installedVersion: conflictLocal ? conflictLocal.version || conflictLocal.peFileVersion || '' : '',
+    installedRevision: conflictLocal?.revision,
+  }
 }

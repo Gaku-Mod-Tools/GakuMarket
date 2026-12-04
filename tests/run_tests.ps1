@@ -74,7 +74,7 @@ $objDirFwd = $objDir.Replace('\', '/').TrimEnd('/') + '/'
 & $cl /nologo /std:c++20 /utf-8 /O2 /EHsc /MT /W3 /D_CRT_SECURE_NO_WARNINGS `
     "-I$(Join-Path $repo 'include')" "-I$(Join-Path $repo 'third_party')" "-I$(Join-Path $repo 'src')" `
     $sources `
-    "/Fo$objDirFwd" '/link' "/OUT:$exe" winhttp.lib bcrypt.lib ole32.lib shell32.lib user32.lib
+    "/Fo$objDirFwd" '/link' "/OUT:$exe" winhttp.lib bcrypt.lib ole32.lib shell32.lib user32.lib version.lib
 if ($LASTEXITCODE -ne 0) { throw "test_gakumarket compile failed" }
 
 & $exe

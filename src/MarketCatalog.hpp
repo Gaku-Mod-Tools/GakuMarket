@@ -129,7 +129,8 @@ bool ParseFeedJsonText(
     std::vector<ProvenanceSource>& outSources,
     std::map<std::string, PluginManifest>& outManifests,
     std::string& outGeneratedAtUtc,
-    std::string& outError);
+    std::string& outError,
+    std::vector<std::string>* outWarnings = nullptr);
 
 // Parses withdrawn.json
 bool ParseWithdrawnJsonText(
@@ -148,7 +149,8 @@ bool ParseCompatibilityJsonText(
 std::vector<CatalogEntry> MergeCatalogSources(
     const std::vector<std::pair<PluginManifest, ProvenanceSource>>& items,
     const std::unordered_map<std::string, WithdrawnInfo>& withdrawnMap,
-    const std::unordered_map<std::string, CompatibilityInfo>& compatibilityMap = {});
+    const std::unordered_map<std::string, CompatibilityInfo>& compatibilityMap = {},
+    std::vector<std::string>* outWarnings = nullptr);
 
 // Origin Pinning check
 OriginPinStatus CheckOriginPinning(
@@ -248,5 +250,14 @@ bool FetchEntryDocs(
     CatalogEntry& entry,
     const std::string& preferredLang,
     const std::shared_ptr<Network::CancelToken>& cancelToken = nullptr);
+
+// Language-aware summary helpers (for unreviewed/auto-discovered packages)
+bool DoesTextMatchLanguageHeuristic(std::string_view text, std::string_view targetLang);
+std::string ExtractFirstReadmeBodyLine(std::string_view markdownText);
+std::string ResolvePreferredUnreviewedSummary(
+    std::string_view targetLang,
+    std::string_view repoAbout,
+    const std::map<std::string, std::string>& readmeLinesByLang,
+    std::string_view fallbackSummary = {});
 
 } // namespace GakuMarket::Catalog

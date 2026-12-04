@@ -74,7 +74,7 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
         kind: 'loader',
         systemPlugin: true,
         name: 'GakuLoader',
-        localizedNames: { 'zh-CN': 'GakuLoader 核心框架', en: 'GakuLoader Core', ja: 'GakuLoader コア' },
+        localizedNames: {},
         summary: 'Native plugin host, WebView2 shell, and atomic self-updater.',
         localizedSummaries: {
           'zh-CN': '原生插件宿主、WebView2 管理面板与原子自更新器。',
@@ -582,6 +582,8 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
         reviewStatus: 'unreviewed',
         hasRelease: true,
         unreviewed: true,
+        resultCategory: 'potential-compatible',
+        unconfirmedCompatibility: true,
         owner: {
           login: 'sample-user',
           profileUrl: 'https://github.com/sample-user',
@@ -665,6 +667,12 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
         hasGithubPat: false,
         autoStageOfficial: true,
         includeGithubDiscovered: true,
+        resultTypes: {
+          reviewed: true,
+          unreviewedPlugin: true,
+          potentialCompatible: true,
+          otherMod: false,
+        },
         defaultChannel: 'stable',
         snapshotMaxAgeHours: 48,
       },
@@ -1133,6 +1141,7 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
           ...(p.mirrorPrefix !== undefined ? { mirrorPrefix: p.mirrorPrefix } : {}),
           ...(p.autoStageOfficial !== undefined ? { autoStageOfficial: p.autoStageOfficial } : {}),
           ...(p.includeGithubDiscovered !== undefined ? { includeGithubDiscovered: p.includeGithubDiscovered } : {}),
+          ...(p.resultTypes !== undefined ? { resultTypes: { ...this.snapshot.settings.resultTypes, ...p.resultTypes } } : {}),
           ...(p.githubPat ? { hasGithubPat: true } : {}),
           ...(p.clearGithubPat ? { hasGithubPat: false } : {}),
         })

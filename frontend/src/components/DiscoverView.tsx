@@ -2,7 +2,6 @@ import * as React from 'react'
 import {
   RiAlertFill,
   RiDownload2Fill,
-  RiEyeOffLine,
   RiGithubFill,
   RiLoader4Fill,
   RiRefreshFill,
@@ -17,12 +16,13 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { pickLocalizedText, t } from '@/i18n'
 import {
   compareSemVer,
+  findLocalMatchForCatalogEntry,
   formatCardVersion,
   formatVersionWithRevision,
   getEntryKey,
   getMaintainerDisplay,
   hasPackageUpdate,
-  matchesInstalledReceipt,
+  parseGakuDerivedRevision,
   selectCandidateRelease,
   sortCatalogEntries,
 } from '@/lib/catalogUtils'
@@ -39,11 +39,19 @@ export function DiscoverView({ snapshot }: { snapshot: MarketSnapshot }) {
 
   const filtered = React.useMemo(() => {
     const q = query.trim().toLowerCase()
+    const rt = snapshot.settings.resultTypes ?? {
+      reviewed: true,
+      unreviewedPlugin: snapshot.settings.includeGithubDiscovered,
+      potentialCompatible: snapshot.settings.includeGithubDiscovered,
+      otherMod: false,
+    }
     const matched = snapshot.catalog.filter((entry) => {
       const isUnreviewed = entry.reviewStatus === 'unreviewed' || entry.unreviewed
-      if (!snapshot.settings.includeGithubDiscovered && isUnreviewed) {
-        return false
-      }
+      const cat = entry.resultCategory ?? (isUnreviewed ? 'unreviewed-plugin' : 'reviewed')
+      if (cat === 'reviewed' && !rt.reviewed) return false
+      if (cat === 'unreviewed-plugin' && !rt.unreviewedPlugin) return false
+      if (cat === 'potential-compatible' && !rt.potentialCompatible) return false
+      if (cat === 'other-mod' && !rt.otherMod) return false
       if (channelFilter !== 'all' && entry.distributionChannel !== channelFilter) return false
       if (!q) return true
       const name = pickLocalizedText(entry.name, entry.localizedNames, lang).toLowerCase()
@@ -54,12 +62,19 @@ export function DiscoverView({ snapshot }: { snapshot: MarketSnapshot }) {
         name.includes(q) ||
         sum.includes(q) ||
         entry.authors.some((a) => a.toLowerCase().includes(q)) ||
-        (entry.maintainers ?? []).some((m) => m.toLowerCase().includes(q)) ||
-        entry.tags.some((tg) => tg.toLowerCase().includes(q))
+        (entry.maintainers ?? []).some((m) => m.toLowerCase().includes(q))
       )
     })
     return sortCatalogEntries(matched, sortMode, lang)
-  }, [snapshot.catalog, snapshot.settings.includeGithubDiscovered, channelFilter, sortMode, query, lang])
+  }, [
+    snapshot.catalog,
+    snapshot.settings.includeGithubDiscovered,
+    snapshot.settings.resultTypes,
+    channelFilter,
+    sortMode,
+    query,
+    lang,
+  ])
 
   const idCounts = React.useMemo(() => {
     const counts = new Map<string, number>()
@@ -69,9 +84,7 @@ export function DiscoverView({ snapshot }: { snapshot: MarketSnapshot }) {
     return counts
   }, [filtered])
 
-  const hasUnreviewedEntries =
-    snapshot.settings.includeGithubDiscovered &&
-    filtered.some((e) => e.reviewStatus === 'unreviewed' || e.unreviewed)
+  const hasUnreviewedEntries = filtered.some((e) => e.reviewStatus === 'unreviewed' || e.unreviewed)
 
   return (
     <div className="space-y-4">
@@ -150,7 +163,7 @@ export function DiscoverView({ snapshot }: { snapshot: MarketSnapshot }) {
         </Button>
       </div>
 
-      {/* Snapshot freshness & unreviewed notice */}
+      {/* Snapshot freshness */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-gaku-xs text-muted-foreground">
         <div className="flex items-center gap-2">
           <span>
@@ -162,16 +175,6 @@ export function DiscoverView({ snapshot }: { snapshot: MarketSnapshot }) {
             </Badge>
           )}
         </div>
-        <label className="flex cursor-pointer items-center gap-1.5">
-          <input
-            type="checkbox"
-            checked={!snapshot.settings.includeGithubDiscovered}
-            onChange={(e) => void marketStore.updateSettings({ includeGithubDiscovered: !e.target.checked })}
-            data-testid="toggle-hide-unreviewed"
-          />
-          <RiEyeOffLine className="size-3.5" />
-          <span>{t(lang, 'hideGithubDiscovered')}</span>
-        </label>
       </div>
 
       {hasUnreviewedEntries && (
@@ -188,29 +191,30 @@ export function DiscoverView({ snapshot }: { snapshot: MarketSnapshot }) {
           const hasDupId = (idCounts.get(entry.id) ?? 0) > 1
           const testIdSuffix = hasDupId ? entryKey : entry.id
 
-          const receipt = snapshot.receipts[entry.id]
-          const isSameRepoInstalled =
-            entry.id === 'gakuloader.core'
-              ? !receipt || matchesInstalledReceipt(entry, receipt)
-              : matchesInstalledReceipt(entry, receipt)
-          const hasConflictingInstall = Boolean(receipt && !matchesInstalledReceipt(entry, receipt))
+          const localMatch = findLocalMatchForCatalogEntry(entry, snapshot)
+          const isSameRepoInstalled = localMatch.isSameRepoInstalled
+          const isUnmanagedLocal = localMatch.isUnmanagedLocalMatch
+          const hasConflictingInstall = localMatch.hasConflictingInstall
           const pref = snapshot.packagePrefs[entry.id]
           const channel = pref?.channel ?? snapshot.settings.defaultChannel
           const candidateRelease = selectCandidateRelease(entry, channel, pref?.pinnedVersion)
-          const installedVersion = entry.id === 'gakuloader.core' ? snapshot.host.loaderVersion : receipt?.version
-          const installedRevision =
-            entry.id === 'gakuloader.core'
-              ? receipt?.version === snapshot.host.loaderVersion
-                ? receipt?.revision
-                : undefined
-              : receipt?.revision
-          const hasUpdate = hasPackageUpdate({
-            sameOrigin: isSameRepoInstalled,
-            currentVersion: installedVersion,
-            currentRevision: installedRevision,
-            candidateVersion: candidateRelease?.version,
-            candidateRevision: candidateRelease?.revision,
-          })
+          const installedVersion = localMatch.installedVersion
+          const installedRevision = localMatch.installedRevision
+          const hasUpdate =
+            hasPackageUpdate({
+              sameOrigin: isSameRepoInstalled || isUnmanagedLocal,
+              currentVersion: installedVersion,
+              currentRevision: installedRevision,
+              candidateVersion: candidateRelease?.version,
+              candidateRevision: candidateRelease?.revision,
+            }) ||
+            Boolean(
+              isUnmanagedLocal &&
+                candidateRelease &&
+                installedRevision == null &&
+                parseGakuDerivedRevision(candidateRelease.version) !== null &&
+                parseGakuDerivedRevision(installedVersion) === null,
+            )
           const isForkEntry = entry.upstream?.relationship?.toLowerCase() === 'fork'
           const displayVersion = formatCardVersion(entry, snapshot.catalog)
           const showRevZero = Boolean(
@@ -300,7 +304,11 @@ export function DiscoverView({ snapshot }: { snapshot: MarketSnapshot }) {
                         ? t(lang, 'updateBtn')
                         : hasConflictingInstall
                           ? t(lang, 'replaceBtn')
-                          : t(lang, 'installBtn')}
+                          : isUnmanagedLocal
+                            ? hasUpdate
+                              ? t(lang, 'takeoverUpdateBtn')
+                              : t(lang, 'takeoverBtn')
+                            : t(lang, 'installBtn')}
                     </Button>
                   </div>
                 </div>
@@ -337,8 +345,12 @@ export function DiscoverView({ snapshot }: { snapshot: MarketSnapshot }) {
                       {t(lang, 'noReleaseBadge')}
                     </Badge>
                   )}
-                  {staged && isSameRepoInstalled ? (
+                  {staged && (isSameRepoInstalled || isUnmanagedLocal) ? (
                     <Badge variant="default">{t(lang, 'stagedBadge')}</Badge>
+                  ) : isUnmanagedLocal && !hasUpdate ? (
+                    <Badge variant="outline" data-testid={`local-installed-${testIdSuffix}`}>
+                      {t(lang, 'localInstalledBadge')}
+                    </Badge>
                   ) : !hasUpdate && isSameRepoInstalled ? (
                     <Badge variant="success">{t(lang, 'installedBadge')}</Badge>
                   ) : null}

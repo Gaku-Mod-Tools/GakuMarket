@@ -113,16 +113,26 @@ describe('GakuMarket UI', () => {
     expect(screen.getByTestId('compat-badge-legacy.unsafe-cam')).toHaveTextContent('冲突')
     expect(screen.queryByTestId('channel-badge-community.wip-pose')).not.toBeInTheDocument()
     expect(screen.getByTestId('unreviewed-badge-community.wip-pose')).toHaveTextContent('未审核')
+    expect(screen.getByTestId('unreviewed-badge-community.wip-pose')).toHaveAttribute(
+      'title',
+      '当前插件未经过社区测试，不提供兼容性保障',
+    )
+    expect(screen.getByTestId('unconfirmed-badge-moddir.camera-preset')).toHaveTextContent('未确认')
+    expect(screen.getByTestId('unconfirmed-badge-moddir.camera-preset')).toHaveAttribute(
+      'title',
+      '该项目提及 GakuLoader，但未发现标准插件声明，可能是旧版 GakuLoader 插件或其他相关项目，尚未确认兼容性。',
+    )
     expect(screen.getByTestId('card-version-community.wip-pose')).toHaveTextContent('v0.1.0+gaku1')
     expect(screen.getByTestId('catalog-card-gaku.motion')).not.toHaveTextContent('#dance')
     expect(screen.getByTestId('catalog-card-gaku.motion')).not.toHaveTextContent('gaku.motion')
 
-    // Detail modal removes residual "official" / "官方认证" labels and manual README language buttons
+    // Detail modal removes residual "official" / "官方认证" labels, #tags, and manual README language buttons
     fireEvent.click(screen.getByTestId('detail-btn-gakuloader.core'))
     await waitFor(() => {
       expect(screen.getByTestId('detail-modal')).toBeInTheDocument()
     })
     expect(screen.getByTestId('detail-modal')).not.toHaveTextContent(/官方认证|\bofficial\b/i)
+    expect(screen.getByTestId('detail-modal')).not.toHaveTextContent('#loader')
     expect(screen.queryByTestId('readme-lang-ja')).not.toBeInTheDocument()
     fireEvent.click(screen.getByTestId('close-detail-btn'))
     await waitFor(() => {
@@ -150,8 +160,18 @@ describe('GakuMarket UI', () => {
       expect(screen.getByTestId('catalog-card-gaku.motion')).toBeInTheDocument()
     })
 
-    // Opt-out of unreviewed GitHub discovered repos
-    fireEvent.click(screen.getByTestId('toggle-hide-unreviewed'))
+    // Result type filters live in Settings ("设置") and default to first 3 checked
+    expect(screen.queryByTestId('toggle-hide-unreviewed')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('tab-settings'))
+    await waitFor(() => {
+      expect(screen.getByTestId('result-types-card')).toBeInTheDocument()
+    })
+    expect(screen.getByTestId('result-type-reviewed')).toBeChecked()
+    expect(screen.getByTestId('result-type-unreviewed-plugin')).toBeChecked()
+    expect(screen.getByTestId('result-type-potential-compatible')).toBeChecked()
+    expect(screen.getByTestId('result-type-other-mod')).not.toBeChecked()
+    fireEvent.click(screen.getByTestId('result-type-unreviewed-plugin'))
+    fireEvent.click(screen.getByTestId('tab-discover'))
     await waitFor(() => {
       expect(screen.queryByTestId('catalog-card-community.wip-pose')).not.toBeInTheDocument()
     })
@@ -256,7 +276,7 @@ describe('GakuMarket UI', () => {
 
     await waitFor(() => {
       expect(screen.getByTestId('tab-installed')).toHaveTextContent('已安装')
-      expect(screen.getByTestId('tab-settings')).toHaveTextContent('订阅源')
+      expect(screen.getByTestId('tab-settings')).toHaveTextContent('设置')
     })
 
     fireEvent.click(screen.getByTestId('tab-installed'))
@@ -384,7 +404,7 @@ describe('GakuMarket UI', () => {
       expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Plugin Marketplace')
       expect(screen.getByTestId('tab-discover')).toHaveTextContent('Discover')
       expect(screen.getByTestId('tab-installed')).toHaveTextContent('Installed')
-      expect(screen.getByTestId('tab-settings')).toHaveTextContent('Feeds')
+      expect(screen.getByTestId('tab-settings')).toHaveTextContent('Settings')
     })
 
     // Host switches language to Japanese
@@ -995,8 +1015,9 @@ describe('GakuMarket UI', () => {
     expect(screen.getByTestId('unreviewed-badge-moddir.camera-preset')).toHaveTextContent('未审核')
     expect(screen.getByTestId('unreviewed-badge-moddir.camera-preset')).toHaveAttribute(
       'title',
-      expect.stringContaining('Mod-Directory'),
+      '当前插件未经过社区测试，不提供兼容性保障',
     )
+    expect(screen.getByTestId('unconfirmed-badge-moddir.camera-preset')).toHaveTextContent('未确认')
     expect(screen.queryByTestId('compat-badge-moddir.camera-preset')).not.toBeInTheDocument()
 
     // Direct unit check on resolveEntryCompatibility for supplemental entry with no compatibility declaration
@@ -1015,5 +1036,120 @@ describe('GakuMarket UI', () => {
     const verdictEn = resolveEntryCompatibility(bareEntry, snap, 'en')
     expect(verdictEn.status).toBe('unknown')
     expect(verdictEn.tooltip).toContain('Compatibility range not declared')
+  })
+
+  it('distinguishes unmanaged known/unknown/cross-origin plugins and PE components without bypassing confirmReplace', async () => {
+    const requestSpy = vi.spyOn(mockBridge, 'request')
+    const baseSnap = await mockBridge.request('state.get', {})
+    const bbCatalog = {
+      ...baseSnap.catalog.find((c) => c.id === 'gaku.burst-bridge')!,
+      entryDll: 'GakuBurstBridge.dll',
+      releases: [
+        {
+          version: '0.2.1',
+          revision: null,
+          releaseTag: 'v0.2.1',
+          prerelease: false,
+          publishedAtUtc: '2026-12-04T09:00:00Z',
+          downloadUrl: 'https://github.com/crested-ezios/GakuBurstBridge/releases/download/v0.2.1/bb.zip',
+          assetName: 'GakuBurstBridge-0.2.1-win-x64.zip',
+          sha256: '',
+          releaseNotes: '## v0.2.1',
+          sizeBytes: 1024,
+        },
+      ],
+    }
+    const vrCatalog = {
+      ...baseSnap.catalog.find((c) => c.id === 'gaku.motion')!,
+      id: 'gaku.vrify',
+      entryKey: 'gaku.vrify#crested-ezios/gakumas-vrify',
+      repoFullName: 'crested-ezios/gakumas-VRify',
+      repositoryUrl: 'https://github.com/crested-ezios/gakumas-VRify',
+      name: 'GakuVRify',
+      entryDll: 'GakuVRify.dll',
+      maintainers: ['crested-ezios'],
+      releases: [
+        {
+          version: '1.2.1+gaku.1',
+          revision: 1,
+          releaseTag: 'v1.2.1+gaku.1',
+          prerelease: false,
+          publishedAtUtc: '2026-12-04T09:00:00Z',
+          downloadUrl: 'https://github.com/crested-ezios/gakumas-VRify/releases/download/v1.2.1%2Bgaku.1/vr.zip',
+          assetName: 'GakuVRify-1.2.1+gaku.1-win-x64.zip',
+          sha256: '',
+          releaseNotes: '### VRify r1',
+          sizeBytes: 2048,
+        },
+      ],
+    }
+
+    mockBridge = new MockMarketBridgeClient({
+      catalog: [...baseSnap.catalog.filter((c) => c.id !== 'gaku.burst-bridge'), bbCatalog, vrCatalog],
+      receipts: {},
+      localPlugins: [
+        {
+          dllFilename: 'GakuVRify.dll',
+          pluginId: 'gaku.vrify',
+          name: 'GakuVRify',
+          version: '1.2.1',
+          revision: null,
+          subVersion: '',
+          loadState: 2,
+          configuredEnabled: true,
+          isSystemPlugin: false,
+          isAuxiliary: false,
+          hasWebPanel: false,
+          hasImGuiPanel: true,
+          statusReason: '',
+          runtimeRepositoryUrl: 'https://github.com/crested-ezios/gakumas-VRify',
+          versionSource: 'plugin-abi',
+        },
+        {
+          dllFilename: 'GakuBurstBridge.dll',
+          pluginId: '',
+          name: '',
+          version: '0.2.0',
+          peFileVersion: '0.2.0',
+          versionSource: 'pe-resource',
+          revision: null,
+          subVersion: '',
+          loadState: 0,
+          configuredEnabled: false,
+          isSystemPlugin: false,
+          isAuxiliary: true,
+          hasWebPanel: false,
+          hasImGuiPanel: false,
+          statusReason: '',
+        },
+      ],
+    })
+    setMarketBridge(mockBridge)
+    const spy = vi.spyOn(mockBridge, 'request')
+
+    render(<App />)
+    await waitFor(() => {
+      expect(screen.getByTestId('tab-installed')).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByTestId('tab-installed'))
+    await waitFor(() => {
+      expect(screen.getByTestId('installed-unmanaged-badge-gaku.vrify')).toHaveTextContent('未接管 · 来源已知')
+      expect(screen.getByTestId('installed-unmanaged-badge-GakuBurstBridge.dll')).toHaveTextContent('未接管 · 来源未知')
+    })
+
+    // Unmanaged plugin with candidate update opens detail plan WITHOUT auto-passing confirmReplace
+    expect(screen.getByTestId('installed-takeover-btn-gaku.vrify')).toHaveTextContent('接管并更新')
+    expect(screen.getByTestId('installed-component-GakuBurstBridge.dll')).toHaveTextContent('PE 版本')
+    fireEvent.click(screen.getByTestId('installed-takeover-btn-gaku.vrify'))
+    await waitFor(() => {
+      expect(screen.getByTestId('detail-modal')).toBeInTheDocument()
+    })
+    expect(spy).toHaveBeenCalledWith(
+      'package.planInstall',
+      expect.objectContaining({ packageId: 'gaku.vrify', repoFullName: 'crested-ezios/gakumas-VRify' }),
+    )
+    expect(spy).not.toHaveBeenCalledWith('package.install', expect.objectContaining({ confirmReplace: true }))
+    requestSpy.mockRestore()
+    spy.mockRestore()
   })
 })

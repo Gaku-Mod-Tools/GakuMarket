@@ -18,6 +18,8 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { pickLocalizedText, t, tf, tierLabel } from '@/i18n'
 import {
   comparePackageVersion,
+  extractRepoHost,
+  findCatalogMatchForLocal,
   formatCardVersion,
   formatVersionWithRevision,
   matchesInstalledReceipt,
@@ -91,7 +93,14 @@ export function DetailModal({
     entry.id === 'gakuloader.core'
       ? !receipt || matchesInstalledReceipt(entry, receipt)
       : matchesInstalledReceipt(entry, receipt)
-  const hasConflictingInstall = Boolean(receipt && !matchesInstalledReceipt(entry, receipt))
+  const hasUnmanagedLocal =
+    !receipt &&
+    entry.id !== 'gakuloader.core' &&
+    snapshot.localPlugins.some((lp) => {
+      const m = findCatalogMatchForLocal(lp, snapshot.catalog)
+      return m?.id === entry.id
+    })
+  const hasConflictingInstall = Boolean(receipt && !matchesInstalledReceipt(entry, receipt)) || hasUnmanagedLocal
 
   const exactReadme = entry.readmeByLang?.[lang]
   const readmeText =
@@ -319,7 +328,7 @@ export function DetailModal({
                   onClick={() => void marketStore.openExternalUrl(entry.repositoryUrl)}
                 >
                   <RiExternalLinkLine className="size-3.5" />
-                  GitHub
+                  {extractRepoHost(entry.repositoryUrl) === 'gitee.com' ? 'Gitee' : 'GitHub'}
                 </Button>
               )}
               <Button
@@ -665,14 +674,6 @@ export function DetailModal({
                     <span className="font-mono">{entry.upstream.authors.join(', ')}</span>
                   </div>
                 )}
-              </div>
-            )}
-
-            {entry.tags.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 text-gaku-micro text-muted-foreground">
-                {entry.tags.map((tg) => (
-                  <span key={tg}>#{tg}</span>
-                ))}
               </div>
             )}
 

@@ -3,6 +3,7 @@ import type { RequestOptions } from '@/bridge/protocol'
 export type TrustTier = 'official' | 'curated' | 'custom-feed' | 'github-discovered' | 'local-manual'
 export type DistributionChannel = 'community' | 'author'
 export type ReviewStatus = 'reviewed' | 'unreviewed'
+export type ResultCategory = 'reviewed' | 'unreviewed-plugin' | 'potential-compatible' | 'other-mod'
 export type CatalogSortMode = 'recent-updated' | 'newest-added' | 'name'
 export type ReleaseChannel = 'stable' | 'prerelease'
 export type ProxyMode = 'system' | 'direct' | 'http' | 'socks5'
@@ -112,6 +113,8 @@ export interface CatalogEntry {
   reviewStatus: ReviewStatus
   hasRelease: boolean
   unreviewed: boolean
+  resultCategory?: ResultCategory
+  unconfirmedCompatibility?: boolean
   withdrawn: WithdrawnInfo
   compatibility?: CompatibilityRecord
   allSources: ProvenanceSource[]
@@ -167,6 +170,11 @@ export interface LocalPluginInfo {
   hasWebPanel: boolean
   hasImGuiPanel: boolean
   statusReason: string
+  runtimeRepositoryUrl?: string
+  runtimeReleaseUrl?: string
+  runtimeMaintainers?: string[]
+  peFileVersion?: string
+  versionSource?: 'plugin-abi' | 'pe-resource' | 'unknown'
   receipt?: InstallReceipt
 }
 
@@ -222,6 +230,13 @@ export interface HostBuildSnapshot {
   updaterPath: string
 }
 
+export interface ResultTypeFilters {
+  reviewed: boolean
+  unreviewedPlugin: boolean
+  potentialCompatible: boolean
+  otherMod: boolean
+}
+
 export interface MarketSettings {
   language: UiLanguage
   proxyMode: ProxyMode
@@ -232,6 +247,7 @@ export interface MarketSettings {
   hasGithubPat: boolean
   autoStageOfficial: boolean
   includeGithubDiscovered: boolean
+  resultTypes?: ResultTypeFilters
   defaultChannel: ReleaseChannel
   snapshotMaxAgeHours: number
 }
