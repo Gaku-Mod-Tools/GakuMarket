@@ -21,7 +21,6 @@ struct StagedOpSummary {
     std::string targetVersion;
     std::optional<uint32_t> targetRevision;
     bool requiresCoreUpdater{false};
-    bool verifyOfficialSignature{false};
     size_t fileCount{0};
 };
 
@@ -79,7 +78,7 @@ bool CommitPreparedStagedOps(
     const std::vector<PreparedStagedOp>& ops,
     std::string& outError);
 
-// Downloads, verifies (SHA-256 + Ed25519 for loader/official system plugins), extracts ZIP safely,
+// Downloads, verifies SHA-256 integrity, extracts ZIP safely,
 // writes staged receipt & manifest, and appends operation to Staging/pending-updates.json atomically.
 bool StagePackageInstallOrUpdate(
     Network::IHttpTransport& transport,

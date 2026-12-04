@@ -17,7 +17,6 @@ export interface ReleaseAssetInfo {
   downloadUrl: string
   assetName: string
   sha256: string
-  hasSignature: boolean
   releaseNotes: string
   sizeBytes: number
 }
@@ -179,7 +178,6 @@ export interface StagedOperationSummary {
   targetVersion: string
   targetRevision?: number | null
   requiresCoreUpdater: boolean
-  verifyOfficialSignature: boolean
   fileCount: number
 }
 
@@ -299,7 +297,6 @@ export interface PlannedInstallStep {
   repoFullName?: string
   isDependency: boolean
   isUpdate: boolean
-  requiresSignature: boolean
   requiresCoreUpdater: boolean
 }
 

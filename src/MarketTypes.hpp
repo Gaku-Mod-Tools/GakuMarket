@@ -148,7 +148,6 @@ struct ManifestReleaseConfig {
     std::string assetPattern;
     std::string prereleaseAssetPattern;
     std::string checksumAsset{"SHA256SUMS.txt"};
-    std::string signatureAsset{"SHA256SUMS.sig"};
 };
 
 struct ManifestInstallConfig {
@@ -219,7 +218,6 @@ struct ReleaseAssetInfo {
     std::string assetName;
     std::string sha256; // 64-hex if provided by feed/digest
     std::string checksumUrl;
-    std::string signatureUrl;
     std::string releaseNotes;
     uint64_t sizeBytes{0};
     std::string releaseTag;
@@ -385,7 +383,6 @@ struct PlannedInstallStep {
     std::string repoFullName;
     bool isDependency{false};
     bool isUpdate{false};
-    bool requiresSignature{false};
     bool requiresCoreUpdater{false};
 };
 

@@ -16,14 +16,30 @@ import {
   matchesInstalledReceipt,
   selectCandidateRelease,
 } from '@/lib/catalogUtils'
-import type { CatalogEntry, InstallReceipt, MarketSnapshot, UiLanguage } from '@/protocol'
+import type { CatalogEntry, InstallReceipt, MarketSnapshot, ReleaseChannel, UiLanguage } from '@/protocol'
 import { marketStore } from '@/store'
+import { MarkdownView } from './MarkdownView'
 import { ChannelReviewBadges } from './TrustBadge'
 
 interface PendingUninstallTarget {
   packageId: string
   dllFilename: string
   displayName: string
+}
+
+interface PendingUpdateTarget {
+  packageId: string
+  displayName: string
+  currentVersionText: string
+  targetVersionText: string
+  releaseTag?: string
+  publishedAtUtc?: string
+  releaseNotes: string
+  installOpts?: {
+    repoFullName?: string
+    channel?: ReleaseChannel
+    version?: string
+  }
 }
 
 function formatAutoStageStatus(lang: UiLanguage, status: string): string {
@@ -150,6 +166,7 @@ export function InstalledView({ snapshot }: { snapshot: MarketSnapshot }) {
   const { runtimePlugins, companionComponents } = buildInstalledSections(snapshot, lang)
 
   const [pendingUninstall, setPendingUninstall] = React.useState<PendingUninstallTarget | null>(null)
+  const [pendingUpdate, setPendingUpdate] = React.useState<PendingUpdateTarget | null>(null)
 
   const renderInstalledRow = (item: InstalledPackageItem, rowTestId?: string) => {
     const { targetId, displayName, dllFilename, installedVer, installedRev, subVersion, isComponent, canUninstall, rec, matchedEntry } = item
@@ -247,13 +264,25 @@ export function InstalledView({ snapshot }: { snapshot: MarketSnapshot }) {
               type="button"
               size="sm"
               disabled={snapshot.busy.active}
-              onClick={() =>
-                void marketStore.executeInstall(matchedEntry.id, {
-                  repoFullName: matchedEntry.repoFullName,
-                  channel,
-                  version: pref?.pinnedVersion || undefined,
+              onClick={() => {
+                if (!candidateRel) return
+                setPendingUpdate({
+                  packageId: matchedEntry.id,
+                  displayName,
+                  currentVersionText: versionText,
+                  targetVersionText: formatVersionWithRevision(candidateRel.version, candidateRel.revision, {
+                    showZero: isSameSemVerBump,
+                  }),
+                  releaseTag: candidateRel.releaseTag,
+                  publishedAtUtc: candidateRel.publishedAtUtc,
+                  releaseNotes: candidateRel.releaseNotes,
+                  installOpts: {
+                    repoFullName: matchedEntry.repoFullName,
+                    channel,
+                    version: pref?.pinnedVersion || undefined,
+                  },
                 })
-              }
+              }}
               data-testid={`installed-update-btn-${targetId}`}
             >
               <RiDownload2Fill className="size-3.5" />
@@ -310,7 +339,22 @@ export function InstalledView({ snapshot }: { snapshot: MarketSnapshot }) {
                 type="button"
                 size="sm"
                 disabled={!loaderHasUpdate || snapshot.busy.active}
-                onClick={() => void marketStore.executeInstall('gakuloader.core')}
+                onClick={() => {
+                  if (!loaderEntry || !loaderCandidate) return
+                  setPendingUpdate({
+                    packageId: 'gakuloader.core',
+                    displayName: pickLocalizedText(loaderEntry.name, loaderEntry.localizedNames, lang),
+                    currentVersionText: formatVersionWithRevision(snapshot.host.loaderVersion, loaderCurRev, {
+                      showZero: loaderSameSemVerBump,
+                    }),
+                    targetVersionText: formatVersionWithRevision(loaderCandidate.version, loaderCandidate.revision, {
+                      showZero: loaderSameSemVerBump,
+                    }),
+                    releaseTag: loaderCandidate.releaseTag,
+                    publishedAtUtc: loaderCandidate.publishedAtUtc,
+                    releaseNotes: loaderCandidate.releaseNotes,
+                  })
+                }}
                 data-testid="stage-loader-update-btn"
               >
                 <RiDownload2Fill className="size-3.5" />
@@ -397,6 +441,64 @@ export function InstalledView({ snapshot }: { snapshot: MarketSnapshot }) {
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={pendingUpdate !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingUpdate(null)
+        }}
+        title={pendingUpdate ? tf(lang, 'confirmUpdateTitle', { target: pendingUpdate.displayName }) : ''}
+        description={
+          pendingUpdate
+            ? tf(lang, 'confirmUpdateDesc', {
+                from: pendingUpdate.currentVersionText,
+                to: pendingUpdate.targetVersionText,
+              })
+            : ''
+        }
+        confirmLabel={t(lang, 'confirmExecuteBtn')}
+        cancelLabel={t(lang, 'cancelStagedBtn')}
+        confirmVariant="default"
+        contentClassName="max-w-lg"
+        onConfirm={() => {
+          if (pendingUpdate) {
+            void marketStore.executeInstall(pendingUpdate.packageId, pendingUpdate.installOpts)
+          }
+        }}
+        dialogTestId="confirm-update-dialog"
+        confirmTestId="confirm-update-btn"
+        cancelTestId="cancel-update-btn"
+      >
+        {pendingUpdate && (
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-gaku-micro text-muted-foreground">
+              <span className="font-mono tabular-nums text-foreground" data-testid="confirm-update-versions">
+                {pendingUpdate.currentVersionText} → {pendingUpdate.targetVersionText}
+              </span>
+              {(pendingUpdate.releaseTag || pendingUpdate.publishedAtUtc) && (
+                <span className="font-mono">
+                  {[
+                    pendingUpdate.releaseTag ?? '',
+                    pendingUpdate.publishedAtUtc ? pendingUpdate.publishedAtUtc.slice(0, 10) : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              )}
+            </div>
+            <div
+              className="max-h-48 overflow-y-auto rounded border border-border bg-background p-2.5"
+              data-testid="confirm-update-release-notes"
+            >
+              {pendingUpdate.releaseNotes.trim() ? (
+                <MarkdownView content={pendingUpdate.releaseNotes} />
+              ) : (
+                <p className="text-gaku-xs text-muted-foreground">{t(lang, 'noReleaseNotes')}</p>
+              )}
+            </div>
+          </div>
+        )}
+      </ConfirmDialog>
 
       <ConfirmDialog
         open={pendingUninstall !== null}

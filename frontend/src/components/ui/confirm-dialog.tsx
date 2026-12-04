@@ -1,5 +1,7 @@
+import * as React from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { Button } from '@/components/ui/button'
+import { cn } from '@/lib/utils'
 
 export interface ConfirmDialogProps {
   open: boolean
@@ -10,6 +12,8 @@ export interface ConfirmDialogProps {
   cancelLabel: string
   confirmVariant?: 'destructive' | 'default'
   onConfirm: () => void
+  children?: React.ReactNode
+  contentClassName?: string
   dialogTestId?: string
   confirmTestId?: string
   cancelTestId?: string
@@ -24,6 +28,8 @@ export function ConfirmDialog({
   cancelLabel,
   confirmVariant = 'destructive',
   onConfirm,
+  children,
+  contentClassName,
   dialogTestId = 'confirm-dialog',
   confirmTestId = 'confirm-dialog-confirm',
   cancelTestId = 'confirm-dialog-cancel',
@@ -36,12 +42,16 @@ export function ConfirmDialog({
           role="alertdialog"
           aria-modal="true"
           data-testid={dialogTestId}
-          className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-md border bg-card p-5 text-card-foreground shadow-lg focus:outline-none"
+          className={cn(
+            'fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-md border bg-card p-5 text-card-foreground shadow-lg focus:outline-none',
+            contentClassName,
+          )}
         >
           <Dialog.Title className="text-gaku-md font-semibold text-foreground">{title}</Dialog.Title>
           <Dialog.Description className="mt-2 text-gaku-xs leading-relaxed text-muted-foreground">
             {description}
           </Dialog.Description>
+          {children && <div className="mt-3">{children}</div>}
           <div className="mt-4 flex justify-end gap-2">
             <Button
               type="button"

@@ -46,17 +46,24 @@ json LoadOrInitPendingDoc(const std::filesystem::path& pendingPath) {
     return doc;
 }
 
-std::string LookupSignedHash(
-    const Crypto::SignedSumsResult& signedSums,
+bool LookupChecksumHash(
+    const std::unordered_map<std::string, std::string>& checksums,
     const std::string& targetRoot,
-    const std::string& normalizedRel) {
-    auto it = signedSums.fileSha256Lower.find(normalizedRel);
-    if (it != signedSums.fileSha256Lower.end()) return it->second;
-    if (targetRoot == "local-root") {
-        it = signedSums.fileSha256Lower.find("GakuLoader/" + normalizedRel);
-        if (it != signedSums.fileSha256Lower.end()) return it->second;
+    const std::string& relativeTargetPath,
+    std::string& outSha256) {
+    auto it = checksums.find(relativeTargetPath);
+    if (it != checksums.end()) {
+        outSha256 = it->second;
+        return true;
     }
-    return {};
+    if (targetRoot == "local-root") {
+        it = checksums.find("GakuLoader/" + relativeTargetPath);
+        if (it != checksums.end()) {
+            outSha256 = it->second;
+            return true;
+        }
+    }
+    return false;
 }
 
 bool SplitOwnedFilePath(
@@ -160,7 +167,6 @@ std::vector<StagedOpSummary> ReadPendingQueue(const std::filesystem::path& local
             s.targetVersion = op.value("targetVersion", "");
             s.targetRevision = ParseOptionalRevision(op, "targetRevision");
             s.requiresCoreUpdater = op.value("requiresCoreUpdater", false);
-            s.verifyOfficialSignature = op.value("verifyOfficialSignature", false);
             if (op.contains("files") && op["files"].is_array()) {
                 s.fileCount = op["files"].size();
             }
@@ -272,45 +278,22 @@ bool PreparePackageInstallOrUpdate(
         return false;
     }
 
-    // 2. Determine whether Ed25519 signature verification is mandatory
-    const bool requireEd25519 =
-        (expectedManifest.kind == "loader") ||
-        (source.tier == TrustTier::Official && expectedManifest.kind == "system-plugin");
-
-    std::string sumsText, sigBase64;
-    Crypto::SignedSumsResult signedSums;
-    if (requireEd25519) {
-        if (release.checksumUrl.empty() || release.signatureUrl.empty()) {
-            outError = "Missing SHA256SUMS.txt or SHA256SUMS.sig URL for signed official package " + entry.manifest.id;
-            cleanupOnFail();
-            return false;
-        }
+    // 2. Download & parse SHA256SUMS.txt when available for release integrity verification
+    bool hasChecksumMap = false;
+    std::unordered_map<std::string, std::string> checksumMap;
+    if (!release.checksumUrl.empty()) {
         const auto sumsResp = transport.Request(release.checksumUrl, config, {});
         if (!sumsResp.ok) {
             outError = "Failed downloading SHA256SUMS.txt: " + sumsResp.error;
             cleanupOnFail();
             return false;
         }
-        const auto sigResp = transport.Request(release.signatureUrl, config, {});
-        if (!sigResp.ok) {
-            outError = "Failed downloading SHA256SUMS.sig: " + sigResp.error;
+        if (!Crypto::ParseSha256Sums(sumsResp.body, checksumMap)) {
+            outError = "SHA256SUMS.txt contains no valid entries";
             cleanupOnFail();
             return false;
         }
-        sumsText = sumsResp.body;
-        sigBase64 = Utils::TrimAscii(sigResp.body);
-
-        if (!Crypto::VerifySignedSums(
-                Crypto::kOfficialReleasePublicKeyBase64,
-                Crypto::kLoaderReleaseDomainPrefix,
-                release.version,
-                sumsText,
-                sigBase64,
-                signedSums,
-                outError)) {
-            cleanupOnFail();
-            return false;
-        }
+        hasChecksumMap = true;
     }
 
     // 3. Extract & validate ZIP archive safely
@@ -335,17 +318,21 @@ bool PreparePackageInstallOrUpdate(
         std::filesystem::remove(zipPath, ec);
     }
 
-    // 4. Verify extracted payload files against Ed25519 signed SHA256SUMS if required
-    if (requireEd25519) {
+    // 4. Verify extracted payload files against SHA256SUMS.txt if present
+    if (hasChecksumMap) {
         for (const auto& ef : extractedFiles) {
-            const std::string signedSha = LookupSignedHash(signedSums, ef.targetRoot, ef.relativeTargetPath);
-            if (signedSha.empty()) {
-                outError = "Extracted file missing from signed SHA256SUMS.txt: " + ef.relativeTargetPath;
+            std::string expectedSha;
+            if (LookupChecksumHash(checksumMap, ef.targetRoot, ef.relativeTargetPath, expectedSha) &&
+                !Utils::IEqualsAscii(ef.sha256, expectedSha)) {
+                outError = "Extracted file SHA-256 mismatch against SHA256SUMS.txt: " + ef.relativeTargetPath;
                 cleanupOnFail();
                 return false;
             }
-            if (!Utils::IEqualsAscii(ef.sha256, signedSha)) {
-                outError = "Extracted file SHA-256 mismatch against signed SHA256SUMS.txt: " + ef.relativeTargetPath;
+        }
+        if (!release.assetName.empty()) {
+            auto zipIt = checksumMap.find(release.assetName);
+            if (zipIt != checksumMap.end() && !Utils::IEqualsAscii(actualZipSha, zipIt->second)) {
+                outError = "Archive SHA-256 mismatch against SHA256SUMS.txt: " + release.assetName;
                 cleanupOnFail();
                 return false;
             }
@@ -374,13 +361,66 @@ bool PreparePackageInstallOrUpdate(
             cleanupOnFail();
             return false;
         }
-        if (!Utils::IEqualsAscii(parsedEmbedded.install.entryDll, expectedManifest.install.entryDll)) {
+        if (!expectedManifest.install.entryDll.empty() &&
+            !Utils::IEqualsAscii(parsedEmbedded.install.entryDll, expectedManifest.install.entryDll)) {
             outError = "Embedded manifest entryDll mismatch (expected '" + expectedManifest.install.entryDll +
                 "', got '" + parsedEmbedded.install.entryDll + "')";
             cleanupOnFail();
             return false;
         }
+        if (expectedManifest.install.entryDll.empty() && !parsedEmbedded.install.entryDll.empty()) {
+            const std::string expectedOwned = "plugins/" + parsedEmbedded.install.entryDll;
+            bool foundDll = false;
+            for (const auto& ef : extractedFiles) {
+                if (Utils::IEqualsAscii(ef.targetRoot + "/" + ef.relativeTargetPath, expectedOwned)) {
+                    foundDll = true;
+                    break;
+                }
+            }
+            if (!foundDll) {
+                outError = "ZIP archive does not contain embedded manifest entry DLL: " + parsedEmbedded.install.entryDll;
+                cleanupOnFail();
+                return false;
+            }
+        }
         finalManifest = std::move(parsedEmbedded);
+    }
+
+    // 4b-2. Single top-level DLL auto-inference for unreviewed / lenient packages with empty entryDll
+    if ((finalManifest.kind == "plugin" || finalManifest.kind == "system-plugin") &&
+        finalManifest.install.entryDll.empty()) {
+        std::vector<std::string> topLevelDlls;
+        for (const auto& ef : extractedFiles) {
+            if (ef.targetRoot != "plugins") continue;
+            if (ef.relativeTargetPath.find('/') != std::string::npos ||
+                ef.relativeTargetPath.find('\\') != std::string::npos) {
+                continue;
+            }
+            if (!Utils::IsValidDllFilenameOnly(ef.relativeTargetPath)) continue;
+            if (Utils::IEqualsAscii(ef.relativeTargetPath, "version.dll") ||
+                Utils::IEqualsAscii(ef.relativeTargetPath, "WebView2Loader.dll") ||
+                Utils::IEqualsAscii(ef.relativeTargetPath, "GakuUpdater.exe") ||
+                Utils::IEqualsAscii(ef.relativeTargetPath, "gakuloader.ini")) {
+                continue;
+            }
+            topLevelDlls.push_back(ef.relativeTargetPath);
+        }
+
+        if (topLevelDlls.size() == 1) {
+            finalManifest.install.entryDll = topLevelDlls.front();
+        } else if (topLevelDlls.empty()) {
+            outError =
+                "\xE6\x97\xA0\xE6\xB3\x95\xE7\xA1\xAE\xE5\xAE\x9A\xE6\x8F\x92\xE4\xBB\xB6\xE5\x85\xA5\xE5\x8F\xA3 DLL\xEF\xBC\x88plugins/ \xE6\xA0\xB9\xE7\x9B\xAE\xE5\xBD\x95\xE6\x9C\xAA\xE6\x89\xBE\xE5\x88\xB0 .dll \xE6\x96\x87\xE4\xBB\xB6\xEF\xBC\x89\xEF\xBC\x8C\xE8\xAF\xB7\xE5\x89\x8D\xE5\xBE\x80 GitHub Release \xE6\x89\x8B\xE5\x8A\xA8\xE7\xA1\xAE\xE8\xAE\xA4\xE7\x9B\xAE\xE5\xBD\x95\xE7\xBB\x93\xE6\x9E\x84\xE5\xB9\xB6\xE5\xAE\x89\xE8\xA3\x85\xE3\x80\x82"
+                " (No top-level DLL found in plugins/; please visit GitHub Release to verify the archive layout and install manually.)";
+            cleanupOnFail();
+            return false;
+        } else {
+            outError =
+                "\xE6\x97\xA0\xE6\xB3\x95\xE7\xA1\xAE\xE5\xAE\x9A\xE5\x94\xAF\xE4\xB8\x80\xE6\x8F\x92\xE4\xBB\xB6\xE5\x85\xA5\xE5\x8F\xA3 DLL\xEF\xBC\x88plugins/ \xE6\xA0\xB9\xE7\x9B\xAE\xE5\xBD\x95\xE5\xAD\x98\xE5\x9C\xA8\xE5\xA4\x9A\xE4\xB8\xAA .dll \xE6\x96\x87\xE4\xBB\xB6\xEF\xBC\x89\xEF\xBC\x8C\xE8\xAF\xB7\xE5\x89\x8D\xE5\xBE\x80 GitHub Release \xE6\x89\x8B\xE5\x8A\xA8\xE7\xA1\xAE\xE8\xAE\xA4\xE7\x9B\xAE\xE5\xBD\x95\xE7\xBB\x93\xE6\x9E\x84\xE5\xB9\xB6\xE5\xAE\x89\xE8\xA3\x85\xE3\x80\x82"
+                " (Multiple top-level DLLs found in plugins/; please visit GitHub Release to verify the archive layout and install manually.)";
+            cleanupOnFail();
+            return false;
+        }
     }
 
     if (!finalManifest.minLoaderVersion.empty() && !hostInfo.loaderVersion.empty()) {
@@ -542,7 +582,6 @@ bool PreparePackageInstallOrUpdate(
     op["targetRevision"] = OptionalRevisionToJson(receipt.revision);
     op["payloadDir"] = txId;
     op["requiresCoreUpdater"] = requiresCoreUpdater;
-    op["verifyOfficialSignature"] = requireEd25519;
 
     json filesArr = json::array();
     for (const auto& ef : extractedFiles) {
@@ -584,15 +623,6 @@ bool PreparePackageInstallOrUpdate(
         };
     }
 
-    if (requireEd25519) {
-        op["signature"] = {
-            {"domainPrefix", Crypto::kLoaderReleaseDomainPrefix},
-            {"version", release.version},
-            {"sumsText", sumsText},
-            {"sigBase64", sigBase64}
-        };
-    }
-
     outPrepared.txId = txId;
     outPrepared.payloadDir = payloadDir;
     outPrepared.ownedFiles = receipt.ownedFiles;
@@ -604,7 +634,6 @@ bool PreparePackageInstallOrUpdate(
     outPrepared.summary.targetVersion = release.version;
     outPrepared.summary.targetRevision = receipt.revision;
     outPrepared.summary.requiresCoreUpdater = requiresCoreUpdater;
-    outPrepared.summary.verifyOfficialSignature = requireEd25519;
     outPrepared.summary.fileCount = extractedFiles.size();
     return true;
 }
@@ -827,7 +856,6 @@ bool StagePackageUninstall(
         receipt.has_value() ? receipt->revision : std::optional<uint32_t>{});
     op["payloadDir"] = "";
     op["requiresCoreUpdater"] = false;
-    op["verifyOfficialSignature"] = false;
     op["files"] = json::array();
     op["removeFiles"] = std::move(remArr);
     op["receiptTargetRelPath"] = "PluginData/gaku.market/receipts/" + packageId + ".json";

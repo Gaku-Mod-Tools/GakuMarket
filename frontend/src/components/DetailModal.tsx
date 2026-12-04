@@ -21,10 +21,12 @@ import {
   formatCardVersion,
   formatVersionWithRevision,
   matchesInstalledReceipt,
+  resolveEntryCompatibility,
   selectCandidateRelease,
 } from '@/lib/catalogUtils'
 import type { CatalogEntry, InstallPlan, MarketSnapshot, ReleaseChannel } from '@/protocol'
 import { marketStore } from '@/store'
+import { MarkdownView } from './MarkdownView'
 import { isDarkAppearanceTheme, PluginIcon } from './PluginIcon'
 import { ChannelReviewBadges, TrustBadge } from './TrustBadge'
 
@@ -44,7 +46,7 @@ export function DetailModal({
   const lang = snapshot.settings.language
   const pref = snapshot.packagePrefs[entry.id]
   const receipt = snapshot.receipts[entry.id]
-  const [docTab, setDocTab] = React.useState<'readme' | 'changelog'>('readme')
+  const [docTab, setDocTab] = React.useState<'readme' | 'releaseNotes' | 'changelog'>('readme')
   const [channel, setChannel] = React.useState<ReleaseChannel>(pref?.channel ?? snapshot.settings.defaultChannel)
   const [pinnedVersion, setPinnedVersion] = React.useState<string>(pref?.pinnedVersion ?? '')
 
@@ -121,6 +123,41 @@ export function DetailModal({
       }, new Map<string, (typeof channelReleases)[number]>())
       .values(),
   )
+  const compatVerdict = resolveEntryCompatibility(entry, snapshot, lang)
+  const headerVersionMeta = selectedRelease
+    ? [
+        selectedRelease.releaseTag && selectedRelease.releaseTag !== `v${displayVersion}`
+          ? selectedRelease.releaseTag
+          : '',
+        selectedRelease.publishedAtUtc ? selectedRelease.publishedAtUtc.slice(0, 10) : '',
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : ''
+  const primaryPlanStep = plan ? plan.steps.find((s) => s.packageId === entry.id) ?? plan.steps[0] : undefined
+  const planRelease = primaryPlanStep
+    ? entry.releases.find(
+        (r) =>
+          r.version === primaryPlanStep.targetVersion &&
+          (primaryPlanStep.targetRevision == null ||
+            r.revision == null ||
+            r.revision === primaryPlanStep.targetRevision),
+      ) ?? entry.releases.find((r) => r.version === primaryPlanStep.targetVersion)
+    : selectedRelease
+  const planReleaseNotesEl = planRelease?.releaseNotes?.trim() ? (
+    <div className="space-y-1" data-testid="install-plan-release-notes">
+      <div className="flex items-center justify-between text-gaku-micro text-muted-foreground">
+        <span>{t(lang, 'releaseNotesTab')}</span>
+        <span className="font-mono tabular-nums">
+          {formatVersionWithRevision(planRelease.version, planRelease.revision)}
+        </span>
+      </div>
+      <div className="max-h-36 overflow-y-auto rounded border border-border bg-background p-2.5">
+        <MarkdownView content={planRelease.releaseNotes} />
+      </div>
+    </div>
+  ) : null
+
   const formatReleaseLabel = (r: (typeof channelReleases)[number]) => {
     const showZero =
       (releaseVersionCounts.get(r.version) ?? 0) > 1 ||
@@ -167,6 +204,11 @@ export function DetailModal({
                 {headerVersionText && (
                   <span className="font-mono text-gaku-xs text-muted-foreground" data-testid="detail-version">
                     {headerVersionText}
+                  </span>
+                )}
+                {headerVersionMeta && (
+                  <span className="font-mono text-gaku-micro text-muted-foreground" data-testid="detail-version-meta">
+                    {headerVersionMeta}
                   </span>
                 )}
                 <ChannelReviewBadges
@@ -471,6 +513,9 @@ export function DetailModal({
                   </AlertDescription>
                 </Alert>
               )}
+              {!plan.allowed &&
+                (plan.originPin.requiresUserConfirmation || plan.requiresReplacement || plan.requiresOverwrite) &&
+                planReleaseNotesEl}
               {plan.allowed && (
                 <>
                   <ul className="space-y-1 text-gaku-xs">
@@ -497,6 +542,7 @@ export function DetailModal({
                       </li>
                     ))}
                   </ul>
+                  {planReleaseNotesEl}
                   <div className="flex items-center gap-2">
                     <Button
                       type="button"
@@ -670,6 +716,12 @@ export function DetailModal({
             <div className="text-gaku-xs text-muted-foreground">
               {t(lang, 'minLoaderVersionLabel')}: <span className="font-mono">{entry.minLoaderVersion || '*'}</span>
             </div>
+            <div className="text-gaku-xs text-muted-foreground" data-testid="detail-compat-status">
+              {t(lang, 'compatLabel')}:{' '}
+              <span className={compatVerdict.status === 'conflict' ? 'font-medium text-destructive' : 'text-foreground'}>
+                {compatVerdict.tooltip}
+              </span>
+            </div>
             {entry.dependencies.length > 0 && (
               <div className="flex flex-wrap gap-1.5">
                 {entry.dependencies.map((d) => (
@@ -701,18 +753,49 @@ export function DetailModal({
                   size="sm"
                   variant={docTab === 'readme' ? 'default' : 'outline'}
                   onClick={() => setDocTab('readme')}
+                  data-testid="detail-tab-readme"
                 >
                   {t(lang, 'readmeTab')}
                 </Button>
                 <Button
                   type="button"
                   size="sm"
+                  variant={docTab === 'releaseNotes' ? 'default' : 'outline'}
+                  onClick={() => setDocTab('releaseNotes')}
+                  data-testid="detail-tab-release-notes"
+                >
+                  {t(lang, 'releaseNotesTab')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
                   variant={docTab === 'changelog' ? 'default' : 'outline'}
                   onClick={() => setDocTab('changelog')}
+                  data-testid="detail-tab-changelog"
                 >
                   {t(lang, 'changelogTab')}
                 </Button>
               </div>
+              {docTab === 'releaseNotes' && selectedRelease && (
+                <div
+                  className="flex flex-wrap items-center gap-1.5 font-mono text-gaku-micro text-muted-foreground"
+                  data-testid="release-notes-meta"
+                >
+                  <span>
+                    {formatVersionWithRevision(selectedRelease.version, selectedRelease.revision, {
+                      showZero: Boolean(
+                        (releaseVersionCounts.get(selectedRelease.version) ?? 0) > 1 ||
+                          (receipt && receipt.version === selectedRelease.version && receipt.revision != null),
+                      ),
+                    })}
+                  </span>
+                  {selectedRelease.releaseTag && selectedRelease.releaseTag !== `v${selectedRelease.version}` && (
+                    <span>· {selectedRelease.releaseTag}</span>
+                  )}
+                  {selectedRelease.prerelease && <Badge variant="secondary">{t(lang, 'prereleaseTag')}</Badge>}
+                  {selectedRelease.publishedAtUtc && <span>· {selectedRelease.publishedAtUtc.slice(0, 10)}</span>}
+                </div>
+              )}
             </div>
             {loading ? (
               <div
@@ -746,12 +829,26 @@ export function DetailModal({
                     {tf(lang, 'readmeFallbackNotice', { lang })}
                   </div>
                 )}
-                <pre
-                  className="max-h-60 overflow-y-auto whitespace-pre-wrap rounded border bg-background p-3 font-sans text-gaku-xs leading-relaxed"
+                <div
+                  className="max-h-60 overflow-y-auto rounded border border-border bg-background p-3"
                   data-testid="detail-docs-content"
                 >
-                  {docTab === 'readme' ? readmeText : entry.changelog || t(lang, 'noChangelog')}
-                </pre>
+                  {docTab === 'readme' ? (
+                    <MarkdownView content={readmeText} />
+                  ) : docTab === 'releaseNotes' ? (
+                    selectedRelease?.releaseNotes?.trim() ? (
+                      <MarkdownView content={selectedRelease.releaseNotes} />
+                    ) : (
+                      <p className="text-gaku-xs text-muted-foreground" data-testid="detail-no-release-notes">
+                        {t(lang, 'noReleaseNotes')}
+                      </p>
+                    )
+                  ) : entry.changelog?.trim() ? (
+                    <MarkdownView content={entry.changelog} />
+                  ) : (
+                    <p className="text-gaku-xs text-muted-foreground">{t(lang, 'noChangelog')}</p>
+                  )}
+                </div>
               </>
             )}
           </div>

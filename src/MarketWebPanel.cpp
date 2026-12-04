@@ -47,7 +47,6 @@ json SerializeRelease(const ReleaseAssetInfo& r) {
         {"downloadUrl", r.downloadUrl},
         {"assetName", r.assetName},
         {"sha256", r.sha256},
-        {"hasSignature", !r.signatureUrl.empty() && !r.checksumUrl.empty()},
         {"releaseNotes", r.releaseNotes},
         {"sizeBytes", r.sizeBytes}
     };
@@ -232,7 +231,6 @@ json SerializePlan(const InstallPlan& p) {
             {"repoFullName", s.repoFullName},
             {"isDependency", s.isDependency},
             {"isUpdate", s.isUpdate},
-            {"requiresSignature", s.requiresSignature},
             {"requiresCoreUpdater", s.requiresCoreUpdater}
         });
     }
@@ -676,7 +674,6 @@ std::string Bridge::BuildSnapshotJson() {
             {"targetVersion", s.targetVersion},
             {"targetRevision", OptionalRevisionToJson(s.targetRevision)},
             {"requiresCoreUpdater", s.requiresCoreUpdater},
-            {"verifyOfficialSignature", s.verifyOfficialSignature},
             {"fileCount", s.fileCount}
         });
     }

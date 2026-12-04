@@ -155,6 +155,14 @@ class MarketStore {
 
   async start(): Promise<void> {
     this.cleanup()
+    this.setState({
+      notice: null,
+      selectedDetail: null,
+      detailLoading: false,
+      detailRequestId: null,
+      detailError: null,
+      activePlan: null,
+    })
     const bridge: MarketBridgeClient | null = getMarketBridge()
     if (!bridge) {
       this.setState({

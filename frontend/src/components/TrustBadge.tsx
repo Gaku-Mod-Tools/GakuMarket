@@ -39,8 +39,9 @@ export function ChannelReviewBadges({
   lang: UiLanguage
   testIdSuffix?: string
 }) {
+  const isUnreviewed = reviewStatus === 'unreviewed' || Boolean(entry?.unreviewed)
   const compatVerdict =
-    reviewStatus === 'reviewed' && entry && snapshot
+    entry && snapshot
       ? resolveEntryCompatibility(entry, snapshot, lang)
       : reviewStatus === 'reviewed'
         ? {
@@ -49,6 +50,16 @@ export function ChannelReviewBadges({
             tooltip: t(lang, 'compatFallbackManifestDefault'),
           }
         : null
+
+  const unreviewedBadgeEl = (
+    <Badge
+      variant="secondary"
+      title={compatVerdict?.tooltip}
+      data-testid={testIdSuffix ? `unreviewed-badge-${testIdSuffix}` : 'unreviewed-badge'}
+    >
+      {t(lang, 'unreviewedBadge')}
+    </Badge>
+  )
 
   return (
     <>
@@ -61,25 +72,30 @@ export function ChannelReviewBadges({
           {t(lang, 'channelCommunity')}
         </Badge>
       )}
-      {reviewStatus === 'unreviewed' && (
-        <Badge
-          variant="secondary"
-          data-testid={testIdSuffix ? `unreviewed-badge-${testIdSuffix}` : 'unreviewed-badge'}
-        >
-          {t(lang, 'unreviewedBadge')}
-        </Badge>
-      )}
-      {compatVerdict && (
+      {isUnreviewed &&
+        (compatVerdict ? (
+          <Tooltip>
+            <TooltipTrigger render={<span className="inline-flex" />}>{unreviewedBadgeEl}</TooltipTrigger>
+            <TooltipContent data-testid={testIdSuffix ? `compat-tooltip-${testIdSuffix}` : 'compat-tooltip'}>
+              {compatVerdict.tooltip}
+            </TooltipContent>
+          </Tooltip>
+        ) : (
+          unreviewedBadgeEl
+        ))}
+      {compatVerdict && (!isUnreviewed || compatVerdict.status === 'conflict') && (
         <Tooltip>
-          <TooltipTrigger
-            render={<span className="inline-flex" />}
-          >
+          <TooltipTrigger render={<span className="inline-flex" />}>
             <Badge
               variant={compatVerdict.status === 'conflict' ? 'warning' : 'outline'}
               title={compatVerdict.tooltip}
               data-testid={testIdSuffix ? `compat-badge-${testIdSuffix}` : 'compat-badge'}
             >
-              {compatVerdict.status === 'conflict' ? t(lang, 'conflictBadge') : t(lang, 'compatibleBadge')}
+              {compatVerdict.status === 'conflict'
+                ? t(lang, 'conflictBadge')
+                : compatVerdict.status === 'unknown'
+                  ? t(lang, 'compatUnknownBadge')
+                  : t(lang, 'compatibleBadge')}
             </Badge>
           </TooltipTrigger>
           <TooltipContent data-testid={testIdSuffix ? `compat-tooltip-${testIdSuffix}` : 'compat-tooltip'}>

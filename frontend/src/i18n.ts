@@ -64,10 +64,15 @@ const STRINGS = {
     detailsBtn: '详情',
     closeBtn: '关闭',
     readmeTab: '说明',
+    releaseNotesTab: '发行说明',
     changelogTab: '更新日志',
     loadingDocs: '正在加载说明文档…',
     detailLoadFailed: '文档加载失败',
+    noReleaseNotes: '暂无发行说明。',
     noChangelog: '暂无更新日志。',
+    compatUnknownBadge: '未声明兼容',
+    compatUndeclaredDefault: '未声明兼容范围（不保证兼容）',
+    compatLabel: '兼容性',
     provenanceTitle: '来源锁定',
     pinnedOriginLabel: '当前锁定来源',
     allSourcesLabel: '所有来源',
@@ -205,10 +210,15 @@ const STRINGS = {
     detailsBtn: '詳情',
     closeBtn: '關閉',
     readmeTab: '說明',
+    releaseNotesTab: '發行說明',
     changelogTab: '更新日誌',
     loadingDocs: '正在載入說明文件…',
     detailLoadFailed: '文件載入失敗',
+    noReleaseNotes: '暫無發行說明。',
     noChangelog: '暫無更新日誌。',
+    compatUnknownBadge: '未聲明相容',
+    compatUndeclaredDefault: '未聲明相容範圍（不保證相容）',
+    compatLabel: '相容性',
     provenanceTitle: '來源鎖定',
     pinnedOriginLabel: '目前鎖定來源',
     allSourcesLabel: '所有來源',
@@ -346,10 +356,15 @@ const STRINGS = {
     detailsBtn: 'Details',
     closeBtn: 'Close',
     readmeTab: 'README',
+    releaseNotesTab: 'Release notes',
     changelogTab: 'Changelog',
     loadingDocs: 'Loading documentation…',
     detailLoadFailed: 'Failed to load documentation',
+    noReleaseNotes: 'No release notes available.',
     noChangelog: 'No changelog available.',
+    compatUnknownBadge: 'Compatibility undeclared',
+    compatUndeclaredDefault: 'Compatibility range not declared (compatibility not guaranteed)',
+    compatLabel: 'Compatibility',
     provenanceTitle: 'Origin pinning',
     pinnedOriginLabel: 'Pinned origin',
     allSourcesLabel: 'All sources',
@@ -487,10 +502,15 @@ const STRINGS = {
     detailsBtn: '詳細',
     closeBtn: '閉じる',
     readmeTab: 'README',
+    releaseNotesTab: 'リリースノート',
     changelogTab: '変更履歴',
     loadingDocs: 'ドキュメントを読み込み中…',
     detailLoadFailed: 'ドキュメントの読み込みに失敗しました',
+    noReleaseNotes: 'リリースノートはありません。',
     noChangelog: '変更履歴はありません。',
+    compatUnknownBadge: '互換性未宣言',
+    compatUndeclaredDefault: '互換範囲が未宣言です（互換性は保証されません）',
+    compatLabel: '互換性',
     provenanceTitle: '配布元の固定',
     pinnedOriginLabel: '固定済み配布元',
     allSourcesLabel: 'すべてのソース',
@@ -571,6 +591,8 @@ type TemplateKey =
   | 'fileCount'
   | 'ownedFileCount'
   | 'confirmUninstallTitle'
+  | 'confirmUpdateTitle'
+  | 'confirmUpdateDesc'
   | 'confirmRestartTitle'
   | 'confirmRestartDesc'
   | 'confirmRemoveFeedTitle'
@@ -603,6 +625,7 @@ type TemplateKey =
   | 'readmeFallbackNotice'
   | 'compatBasisRegistry'
   | 'compatBasisManifest'
+  | 'compatBasisSupplemental'
   | 'compatHostMismatch'
   | 'compatPluginConflict'
 
@@ -611,6 +634,8 @@ const TEMPLATES: Record<UiLanguage, Record<TemplateKey, (vars: Record<string, st
     fileCount: ({ count }) => `${count} 个文件`,
     ownedFileCount: ({ count }) => `${count} 个托管文件`,
     confirmUninstallTitle: ({ target }) => `卸载「${target}」？`,
+    confirmUpdateTitle: ({ target }) => `更新「${target}」？`,
+    confirmUpdateDesc: ({ from, to }) => `${from} → ${to}。将下载并暂存更新，于退出或重启游戏时生效。`,
     confirmRestartTitle: ({ count }) => `立即重启游戏并应用 ${count} 项更新？`,
     confirmRestartDesc: ({ count }) =>
       `游戏将立即退出并启动 GakuUpdater 应用全部 ${count} 项已暂存变更。未保存的游戏进度将会丢失，退出操作无法撤销。`,
@@ -648,6 +673,7 @@ const TEMPLATES: Record<UiLanguage, Record<TemplateKey, (vars: Record<string, st
     readmeFallbackNotice: ({ lang }) => `当前插件未提供 ${lang} 版说明，已显示默认 README.md。`,
     compatBasisRegistry: ({ detail }) => `判断依据：Registry 兼容性表（${detail}）`,
     compatBasisManifest: ({ detail }) => `判断依据：插件 Manifest 声明（${detail}）`,
+    compatBasisSupplemental: ({ detail }) => `兼容提示：${detail}`,
     compatHostMismatch: ({ required, current }) => `需要宿主 ${required}（当前 v${current}）`,
     compatPluginConflict: ({ target, reason }) =>
       reason ? `与已安装插件 ${target} 冲突：${reason}` : `与已安装插件 ${target} 冲突`,
@@ -656,6 +682,8 @@ const TEMPLATES: Record<UiLanguage, Record<TemplateKey, (vars: Record<string, st
     fileCount: ({ count }) => `${count} 個檔案`,
     ownedFileCount: ({ count }) => `${count} 個受管檔案`,
     confirmUninstallTitle: ({ target }) => `解除安裝「${target}」？`,
+    confirmUpdateTitle: ({ target }) => `更新「${target}」？`,
+    confirmUpdateDesc: ({ from, to }) => `${from} → ${to}。將下載並暫存更新，於退出或重啟遊戲時生效。`,
     confirmRestartTitle: ({ count }) => `立即重新啟動遊戲並套用 ${count} 項更新？`,
     confirmRestartDesc: ({ count }) =>
       `遊戲將立即退出並啟動 GakuUpdater 套用全部 ${count} 項已暫存變更。未儲存的遊戲進度將會遺失，退出操作無法復原。`,
@@ -693,6 +721,7 @@ const TEMPLATES: Record<UiLanguage, Record<TemplateKey, (vars: Record<string, st
     readmeFallbackNotice: ({ lang }) => `目前外掛未提供 ${lang} 版說明，已顯示預設 README.md。`,
     compatBasisRegistry: ({ detail }) => `判斷依據：Registry 相容性表（${detail}）`,
     compatBasisManifest: ({ detail }) => `判斷依據：外掛 Manifest 聲明（${detail}）`,
+    compatBasisSupplemental: ({ detail }) => `相容提示：${detail}`,
     compatHostMismatch: ({ required, current }) => `需要宿主 ${required}（目前 v${current}）`,
     compatPluginConflict: ({ target, reason }) =>
       reason ? `與已安裝外掛 ${target} 衝突：${reason}` : `與已安裝外掛 ${target} 衝突`,
@@ -701,6 +730,9 @@ const TEMPLATES: Record<UiLanguage, Record<TemplateKey, (vars: Record<string, st
     fileCount: ({ count }) => `${count} ${Number(count) === 1 ? 'file' : 'files'}`,
     ownedFileCount: ({ count }) => `${count} ${Number(count) === 1 ? 'owned file' : 'owned files'}`,
     confirmUninstallTitle: ({ target }) => `Uninstall "${target}"?`,
+    confirmUpdateTitle: ({ target }) => `Update "${target}"?`,
+    confirmUpdateDesc: ({ from, to }) =>
+      `${from} → ${to}. Downloads and stages the update to apply on exit or restart.`,
     confirmRestartTitle: ({ count }) =>
       `Restart game to apply ${count} ${Number(count) === 1 ? 'staged update' : 'staged updates'}?`,
     confirmRestartDesc: ({ count }) =>
@@ -740,6 +772,7 @@ const TEMPLATES: Record<UiLanguage, Record<TemplateKey, (vars: Record<string, st
     readmeFallbackNotice: ({ lang }) => `No ${lang} README available; showing default README.md.`,
     compatBasisRegistry: ({ detail }) => `Basis: Registry compatibility matrix (${detail})`,
     compatBasisManifest: ({ detail }) => `Basis: Plugin manifest declaration (${detail})`,
+    compatBasisSupplemental: ({ detail }) => `Compatibility note: ${detail}`,
     compatHostMismatch: ({ required, current }) => `Requires host ${required} (current v${current})`,
     compatPluginConflict: ({ target, reason }) =>
       reason ? `Conflicts with installed ${target}: ${reason}` : `Conflicts with installed ${target}`,
@@ -748,6 +781,9 @@ const TEMPLATES: Record<UiLanguage, Record<TemplateKey, (vars: Record<string, st
     fileCount: ({ count }) => `${count} ファイル`,
     ownedFileCount: ({ count }) => `管理ファイル ${count} 件`,
     confirmUninstallTitle: ({ target }) => `「${target}」をアンインストールしますか？`,
+    confirmUpdateTitle: ({ target }) => `「${target}」を更新しますか？`,
+    confirmUpdateDesc: ({ from, to }) =>
+      `${from} → ${to}。更新をダウンロードしてステージし、終了または再起動時に適用します。`,
     confirmRestartTitle: ({ count }) => `今すぐ再起動して ${count} 件の更新を適用しますか？`,
     confirmRestartDesc: ({ count }) =>
       `ゲームを直ちに終了し、GakuUpdater を起動して ${count} 件のステージ済み変更を適用します。未保存の進行状況は失われ、終了操作は取り消せません。`,
@@ -786,6 +822,7 @@ const TEMPLATES: Record<UiLanguage, Record<TemplateKey, (vars: Record<string, st
     readmeFallbackNotice: ({ lang }) => `${lang} 版の README がないため、既定の README.md を表示しています。`,
     compatBasisRegistry: ({ detail }) => `判定根拠: レジストリ互換性表（${detail}）`,
     compatBasisManifest: ({ detail }) => `判定根拠: プラグイン Manifest 宣言（${detail}）`,
+    compatBasisSupplemental: ({ detail }) => `互換性メモ: ${detail}`,
     compatHostMismatch: ({ required, current }) => `ホスト ${required} が必要です（現在 v${current}）`,
     compatPluginConflict: ({ target, reason }) =>
       reason ? `導入済み ${target} と競合: ${reason}` : `導入済み ${target} と競合しています`,

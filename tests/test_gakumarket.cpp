@@ -262,31 +262,21 @@ void TestSemVer() {
     CHECK(Satisfies("2.1.0", "<1.0.0 || >=2.0.0"));
 }
 
-void TestCryptoEd25519AndSha256() {
+void TestCryptoSha256AndSumsParsing() {
     using namespace GakuMarket::Crypto;
-    std::vector<uint8_t> officialPub;
-    CHECK(DecodeBase64(kOfficialReleasePublicKeyBase64, officialPub));
-    CHECK(officialPub.size() == 32);
-
     const std::string emptyHash = ComputeSha256Hex(nullptr, 0);
     CHECK(emptyHash == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
 
-    const std::string testPubB64 = "fkmCsFUT/azPZhhazzR11dn5qdSxt/TvXIIgb1nkWLA=";
-    const std::string testSigB64 = "jXcPAvjYfempA18Rno9RJ/uHlVAPSXaaJ2IuqsWUuH3sUZL0D37zyNJiBQNifjSMqMB1+E/WMic8VziSgFFyDA==";
-    const std::string sumsText = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  GakuMarket.dll\n";
+    const std::string sumsText =
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  GakuMarket.dll\n"
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad *GakuLoader/tools/GakuUpdater.exe\r\n";
 
-    SignedSumsResult res;
-    std::string err;
-    CHECK(VerifySignedSums(testPubB64, kLoaderReleaseDomainPrefix, "1.2.3", sumsText, testSigB64, res, err));
-    CHECK(res.fileSha256Lower.at("GakuMarket.dll") == emptyHash);
-
-    // Tampered sums must fail
-    const std::string tamperedSums = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff  GakuMarket.dll\n";
-    CHECK(!VerifySignedSums(testPubB64, kLoaderReleaseDomainPrefix, "1.2.3", tamperedSums, testSigB64, res, err));
-    // Wrong version must fail
-    CHECK(!VerifySignedSums(testPubB64, kLoaderReleaseDomainPrefix, "1.2.4", sumsText, testSigB64, res, err));
-    // Wrong domain prefix must fail
-    CHECK(!VerifySignedSums(testPubB64, "other domain", "1.2.3", sumsText, testSigB64, res, err));
+    std::unordered_map<std::string, std::string> parsed;
+    CHECK(ParseSha256Sums(sumsText, parsed));
+    CHECK(parsed.at("GakuMarket.dll") == emptyHash);
+    CHECK(parsed.at("GakuLoader/tools/GakuUpdater.exe") ==
+          "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    CHECK(!ParseSha256Sums("not-hex GakuMarket.dll\n", parsed));
 }
 
 void TestMirrorRoutingAndPatNonLeak() {
@@ -599,7 +589,7 @@ void TestDependencyConflictAndOwnershipResolver() {
         s.tier = TrustTier::Curated;
         s.feedId = "curated";
         s.hasRelease = true;
-        s.releases.push_back({ver, false, "", "https://example.com/" + ver + ".zip", "pkg.zip", "", "", "", "", 10});
+        s.releases.push_back({ver, false, "", "https://example.com/" + ver + ".zip", "pkg.zip", "", "", "", 10});
         return s;
     };
 
@@ -718,9 +708,8 @@ void TestBridgeAndStagingEndToEnd() {
     const std::string zipSha = GakuMarket::Crypto::ComputeSha256Hex(zipBytes.data(), zipBytes.size());
     const std::string curatedZipSha = GakuMarket::Crypto::ComputeSha256Hex(curatedZipBytes.data(), curatedZipBytes.size());
 
-    // Note: use our test key vector? No, StagePackageInstallOrUpdate uses kOfficialReleasePublicKeyBase64 for Official system-plugin.
-    // For end-to-end staging test without the private signing key of kOfficialReleasePublicKeyBase64, test Curated plugin staging
-    // AND verify that Official system-plugin with an invalid signature IS REJECTED!
+    // Verify Official system-plugin staging checks SHA256SUMS.txt integrity (tampered checksum MUST FAIL,
+    // and Curated plugin staging succeeds without requiring Ed25519 signature).
     MockHttpTransport mockHttp;
     mockHttp.routes["https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/official.json"] = {
         200,
@@ -738,8 +727,7 @@ void TestBridgeAndStagingEndToEnd() {
               "version": "1.0.0",
               "downloadUrl": "https://github.com/org/official/releases/download/v1.0.0/Official.zip",
               "sha256": ")" + zipSha + R"(",
-              "checksumUrl": "https://github.com/org/official/releases/download/v1.0.0/SHA256SUMS.txt",
-              "signatureUrl": "https://github.com/org/official/releases/download/v1.0.0/SHA256SUMS.sig"
+              "checksumUrl": "https://github.com/org/official/releases/download/v1.0.0/SHA256SUMS.txt"
             }]
           }]
         })",
@@ -793,10 +781,7 @@ void TestBridgeAndStagingEndToEnd() {
         200, std::string(zipBytes.begin(), zipBytes.end()), ""
     };
     mockHttp.routes["https://github.com/org/official/releases/download/v1.0.0/SHA256SUMS.txt"] = {
-        200, dllSha + "  GakuTestOfficial.dll\n", ""
-    };
-    mockHttp.routes["https://github.com/org/official/releases/download/v1.0.0/SHA256SUMS.sig"] = {
-        200, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==", ""
+        200, "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff  GakuTestOfficial.dll\n", ""
     };
     mockHttp.routes["https://github.com/org/curated/releases/download/v1.0.0/Curated.zip"] = {
         200, std::string(curatedZipBytes.begin(), curatedZipBytes.end()), ""
@@ -854,7 +839,7 @@ void TestBridgeAndStagingEndToEnd() {
     }
     CHECK(sawNoRelGithub);
 
-    // 3. Official system-plugin with bad Ed25519 signature MUST FAIL staging
+    // 3. Official system-plugin with mismatched SHA256SUMS.txt MUST FAIL staging
     bridge.HandleMessageForTest(
         R"({"v":1,"type":"request","id":4,"method":"package.install","params":{"packageId":"gaku.official-test"}})");
     CHECK(!std::filesystem::exists(localRoot / L"Staging" / L"pending-updates.json"));
@@ -1503,7 +1488,7 @@ void TestPhase1DependencyBindingAndOriginPinning() {
         s.repoFullName = repo;
         s.pushedAtUtc = ts;
         s.hasRelease = true;
-        s.releases.push_back({ver, false, ts, "https://example.com/" + repo + ".zip", "pkg.zip", "", "", "", "", 10});
+        s.releases.push_back({ver, false, ts, "https://example.com/" + repo + ".zip", "pkg.zip", "", "", "", 10});
         return s;
     };
 
@@ -2043,7 +2028,7 @@ void TestPhase3CompanionComponent() {
 
 int main() {
     RUN_TEST(TestSemVer);
-    RUN_TEST(TestCryptoEd25519AndSha256);
+    RUN_TEST(TestCryptoSha256AndSumsParsing);
     RUN_TEST(TestMirrorRoutingAndPatNonLeak);
     RUN_TEST(TestZipSecurityAndDeflate);
     RUN_TEST(TestTrustClampingDedupWithdrawnAndOriginPinning);

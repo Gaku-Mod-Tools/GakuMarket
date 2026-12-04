@@ -40,7 +40,8 @@ export function DiscoverView({ snapshot }: { snapshot: MarketSnapshot }) {
   const filtered = React.useMemo(() => {
     const q = query.trim().toLowerCase()
     const matched = snapshot.catalog.filter((entry) => {
-      if (!snapshot.settings.includeGithubDiscovered && entry.reviewStatus === 'unreviewed') {
+      const isUnreviewed = entry.reviewStatus === 'unreviewed' || entry.unreviewed
+      if (!snapshot.settings.includeGithubDiscovered && isUnreviewed) {
         return false
       }
       if (channelFilter !== 'all' && entry.distributionChannel !== channelFilter) return false
@@ -68,8 +69,9 @@ export function DiscoverView({ snapshot }: { snapshot: MarketSnapshot }) {
     return counts
   }, [filtered])
 
-  const hasUnreviewedEntries = snapshot.settings.includeGithubDiscovered &&
-    filtered.some((e) => e.reviewStatus === 'unreviewed')
+  const hasUnreviewedEntries =
+    snapshot.settings.includeGithubDiscovered &&
+    filtered.some((e) => e.reviewStatus === 'unreviewed' || e.unreviewed)
 
   return (
     <div className="space-y-4">

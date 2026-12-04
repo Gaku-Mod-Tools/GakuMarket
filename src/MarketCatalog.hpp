@@ -24,14 +24,70 @@ inline constexpr const char* kCompatibilityFeedUrl =
     "https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/main/compatibility.json";
 inline constexpr const char* kTaggedSnapshotUrl =
     "https://raw.githubusercontent.com/Gaku-Mod-Tools/GakuLoader-Registry/dist/tagged.json";
+inline constexpr const char* kModDirectoryCatalogUrl =
+    "https://raw.githubusercontent.com/Gaku-Mod-Tools/Mod-Directory/main/catalog.json";
+inline constexpr const char* kModDirectoryReadmeUrl =
+    "https://raw.githubusercontent.com/Gaku-Mod-Tools/Mod-Directory/main/README.md";
+
+struct ModDirectoryEntry {
+    std::string section;
+    std::string name;
+    std::string repoFullName;
+    std::string repositoryUrl;
+    std::string description;
+    std::string relationHint;
+    std::string updatedDate;
+    bool isForkEntry{false};
+    std::string upstreamRepoFullName;
+    std::string upstreamRepositoryUrl;
+    std::string upstreamRelationship;
+    std::vector<std::string> dependencies;
+    std::vector<std::string> tags;
+    bool hasGakuLoaderHint{false};
+};
 
 // Manifest validation, serialization & persistence
 bool ParseManifestJsonText(
     const std::string& jsonText,
     PluginManifest& outManifest,
     std::string& outError);
+bool ParseLenientManifestJsonText(
+    const std::string& jsonText,
+    const std::string& repoFullName,
+    PluginManifest& outManifest,
+    std::string& outError);
 std::string SerializeManifestJsonText(const PluginManifest& manifest);
 bool SaveManifest(const std::filesystem::path& dataRoot, const PluginManifest& manifest, std::string& outError);
+
+// Mod-Directory catalog.json & README.md parsing and GakuLoader ecosystem filtering
+bool ParseModDirectoryCatalogJsonText(
+    const std::string& jsonText,
+    std::vector<ModDirectoryEntry>& outEntries,
+    std::string& outError);
+bool ParseModDirectoryReadmeText(
+    const std::string& markdownText,
+    std::vector<ModDirectoryEntry>& outEntries,
+    std::string& outError);
+bool IsModDirectoryGakuLoaderPluginCandidate(const ModDirectoryEntry& entry);
+
+// Synthesizes a GithubDiscovered PluginManifest + ProvenanceSource when gakuloader-plugin.json is absent.
+void SynthesizeGithubDiscoveredPackage(
+    const std::string& repoFullName,
+    const std::string& repositoryUrl,
+    const std::string& defaultBranch,
+    const std::string& repoDescription,
+    const std::string& pushedAtUtc,
+    uint32_t stars,
+    const OwnerProfile& owner,
+    const std::optional<UpstreamInfo>& upstream,
+    const ModDirectoryEntry* modDirHint,
+    const std::vector<ReleaseAssetInfo>& releases,
+    const std::string& feedId,
+    const std::string& feedName,
+    const std::string& sourceUrl,
+    PluginManifest& outManifest,
+    ProvenanceSource& outSource,
+    const std::vector<std::pair<PluginManifest, ProvenanceSource>>& existingItems = {});
 
 // Compares two releases of the SAME distribution identity (same packageId & repo).
 // Returns <0 if cur < cand (update available), 0 if equal or revision incomparable, >0 if cur > cand.

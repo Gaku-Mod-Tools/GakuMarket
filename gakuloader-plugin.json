@@ -46,8 +46,7 @@
     "provider": "github-releases",
     "assetPattern": "GakuMarket-*-win-x64.zip",
     "prereleaseAssetPattern": "GakuMarket-*-win-x64.zip",
-    "checksumAsset": "SHA256SUMS.txt",
-    "signatureAsset": "SHA256SUMS.sig"
+    "checksumAsset": "SHA256SUMS.txt"
   },
   "install": {
     "layout": "plugins-root",

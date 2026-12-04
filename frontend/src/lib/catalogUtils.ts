@@ -342,8 +342,8 @@ function satisfiesSimpleRange(version: string, range?: string): boolean {
 }
 
 export interface EntryCompatibilityVerdict {
-  status: 'compatible' | 'conflict'
-  source: 'registry' | 'manifest'
+  status: 'compatible' | 'conflict' | 'unknown'
+  source: 'registry' | 'manifest' | 'supplemental'
   tooltip: string
 }
 
@@ -353,9 +353,9 @@ export function resolveEntryCompatibility(
   lang: UiLanguage,
 ): EntryCompatibilityVerdict {
   const compat = entry.compatibility
-  const source: 'registry' | 'manifest' = compat?.source === 'registry' ? 'registry' : 'manifest'
+  const rawSource: 'registry' | 'manifest' = compat?.source === 'registry' ? 'registry' : 'manifest'
   const minLoader = compat?.minLoaderVersion || entry.minLoaderVersion
-  const conflicts = source === 'registry' ? (compat?.conflicts ?? []) : (compat?.conflicts ?? entry.conflicts)
+  const conflicts = rawSource === 'registry' ? (compat?.conflicts ?? []) : (compat?.conflicts ?? entry.conflicts)
 
   const installedIds = new Set<string>()
   for (const lp of snapshot.localPlugins) {
@@ -381,9 +381,26 @@ export function resolveEntryCompatibility(
   }
 
   const hasConflict = compat?.status === 'conflict' || reasons.length > 0
+  const hasFormalRegistryVerdict =
+    rawSource === 'registry' && (compat?.status === 'compatible' || compat?.status === 'conflict')
+  const hasFormalManifestCompat = Boolean(
+    minLoader ||
+      compat?.abiVersion ||
+      conflicts.length > 0 ||
+      compat?.status === 'compatible' ||
+      compat?.status === 'conflict',
+  )
+  const isDiscoveredOrSupplemental =
+    entry.primaryTier === 'github-discovered' || entry.unreviewed || entry.reviewStatus === 'unreviewed'
+  const isUndeclaredOrSupplemental =
+    !hasConflict && !hasFormalRegistryVerdict && (!hasFormalManifestCompat || isDiscoveredOrSupplemental)
+
+  const localizedNote = compat?.localizedNotes
+    ? pickLocalizedText(compat.note || '', compat.localizedNotes, lang)
+    : ''
   let detail = reasons.join('; ')
-  if (!detail && compat?.localizedNotes) {
-    detail = pickLocalizedText(compat.note || '', compat.localizedNotes, lang)
+  if (!detail && localizedNote) {
+    detail = localizedNote
   }
   if (!detail && compat?.note) {
     detail = compat.note
@@ -391,21 +408,33 @@ export function resolveEntryCompatibility(
   if (!detail) {
     if (hasConflict && conflicts.length > 0) {
       detail = conflicts.map((c) => (c.reason ? `${c.id}: ${c.reason}` : c.id)).join('; ')
+    } else if (isUndeclaredOrSupplemental) {
+      detail = t(lang, 'compatUndeclaredDefault')
     } else {
       detail =
-        source === 'registry'
+        rawSource === 'registry'
           ? t(lang, 'compatDefaultNoConflict')
           : t(lang, 'compatFallbackManifestDefault')
     }
   }
 
+  const source: EntryCompatibilityVerdict['source'] =
+    isUndeclaredOrSupplemental && !hasFormalManifestCompat ? 'supplemental' : rawSource
+  const status: EntryCompatibilityVerdict['status'] = hasConflict
+    ? 'conflict'
+    : !hasFormalRegistryVerdict && !hasFormalManifestCompat
+      ? 'unknown'
+      : 'compatible'
+
   return {
-    status: hasConflict ? 'conflict' : 'compatible',
+    status,
     source,
     tooltip:
       source === 'registry'
         ? tf(lang, 'compatBasisRegistry', { detail })
-        : tf(lang, 'compatBasisManifest', { detail }),
+        : source === 'supplemental'
+          ? tf(lang, 'compatBasisSupplemental', { detail })
+          : tf(lang, 'compatBasisManifest', { detail }),
   }
 }
 

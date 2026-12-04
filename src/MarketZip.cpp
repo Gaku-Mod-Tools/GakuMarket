@@ -289,8 +289,7 @@ bool DecodeHuffmanBlock(
 
 bool IsZipMetadataHelperFile(std::string_view normPath) {
     return Utils::IEqualsAscii(normPath, "gakuloader-plugin.json") ||
-           Utils::IEqualsAscii(normPath, "SHA256SUMS.txt") ||
-           Utils::IEqualsAscii(normPath, "SHA256SUMS.sig");
+           Utils::IEqualsAscii(normPath, "SHA256SUMS.txt");
 }
 
 } // namespace
@@ -722,7 +721,6 @@ bool ExtractAndVerifyPackageZip(
         }
         if (packageKind == "loader" &&
             (Utils::IEqualsAscii(entry.normalizedName, "SHA256SUMS.txt") ||
-             Utils::IEqualsAscii(entry.normalizedName, "SHA256SUMS.sig") ||
              Utils::IEqualsAscii(entry.normalizedName, "gakuloader-plugin.json"))) {
             continue;
         }

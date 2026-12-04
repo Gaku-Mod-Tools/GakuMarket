@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
 import { MockMarketBridgeClient, setMarketBridge } from './bridge'
+import { MarkdownView } from './components/MarkdownView'
 import { Alert, AlertDescription } from './components/ui/alert'
 import { Badge } from './components/ui/badge'
 import {
@@ -10,8 +11,10 @@ import {
   compareSemVer,
   formatVersionWithRevision,
   hasPackageUpdate,
+  resolveEntryCompatibility,
 } from './lib/catalogUtils'
 import { cn } from './lib/utils'
+import { marketStore } from './store'
 
 describe('GakuMarket UI', () => {
   let mockBridge: MockMarketBridgeClient
@@ -38,7 +41,6 @@ describe('GakuMarket UI', () => {
           action: 'update',
           targetVersion: '0.8.0',
           requiresCoreUpdater: false,
-          verifyOfficialSignature: false,
           fileCount: 1,
         },
       ],
@@ -190,7 +192,6 @@ describe('GakuMarket UI', () => {
               downloadUrl: 'https://github.com/54yq/GakuMotion/releases/download/v1.0.0/GakuMotion.zip',
               assetName: 'GakuMotion.zip',
               sha256: '1111',
-              hasSignature: false,
               releaseNotes: '',
               sizeBytes: 1000,
             },
@@ -650,8 +651,14 @@ describe('GakuMarket UI', () => {
     expect(within(compRow).queryByRole('checkbox')).not.toBeInTheDocument()
     expect(within(compRow).getByTestId('uninstall-btn-gaku.burst-bridge')).toBeInTheDocument()
 
-    // Component update works independently
+    // Component update opens confirmation dialog with release notes and triggers install on confirm
     fireEvent.click(within(compRow).getByTestId('installed-update-btn-gaku.burst-bridge'))
+    await waitFor(() => {
+      expect(screen.getByTestId('confirm-update-dialog')).toBeInTheDocument()
+    })
+    expect(screen.getByTestId('confirm-update-versions')).toHaveTextContent('v0.2.0 (r0) → v0.2.0 (r1)')
+    expect(screen.getByTestId('confirm-update-release-notes')).toHaveTextContent('GakuBurstBridge.dll')
+    fireEvent.click(screen.getByTestId('confirm-update-btn'))
     await waitFor(() => {
       expect(requestSpy).toHaveBeenCalledWith('package.install', {
         packageId: 'gaku.burst-bridge',
@@ -732,7 +739,6 @@ describe('GakuMarket UI', () => {
               downloadUrl: 'https://example.com/manual.zip',
               assetName: 'ManualPlugin.zip',
               sha256: 'aaaa',
-              hasSignature: false,
               releaseNotes: '',
               sizeBytes: 1000,
             },
@@ -805,5 +811,209 @@ describe('GakuMarket UI', () => {
     expect(notice).toHaveTextContent('gaku.motion')
     expect(notice).toHaveTextContent('先卸载依赖此项的插件或组件')
     expect(notice).not.toHaveTextContent('未被占用')
+  })
+
+  it('renders GFM Markdown safely, intercepts external links, and filters unsafe protocols', () => {
+    const openSpy = vi.spyOn(marketStore, 'openExternalUrl').mockResolvedValue()
+    const md = [
+      '# Title One',
+      '',
+      '## Subtitle Two',
+      '',
+      '- item A',
+      '- [x] done task',
+      '',
+      '| ColA | ColB |',
+      '| --- | --- |',
+      '| val1 | val2 |',
+      '',
+      '```ts',
+      'const x = 42',
+      '```',
+      '',
+      '[Safe Link](https://github.com/Gaku-Mod-Tools/GakuLoader)',
+      '[Bad JS](javascript:alert(1))',
+      '![SafeImg](https://example.com/ok.png)',
+      '![UnsafeImg](http://example.com/bad.png)',
+      '<script>window.__xss = true</script>',
+    ].join('\n')
+
+    const { container } = render(<MarkdownView content={md} testId="md-test" />)
+    const root = screen.getByTestId('md-test')
+
+    expect(root.querySelector('h1')).toHaveTextContent('Title One')
+    expect(root.querySelector('h2')).toHaveTextContent('Subtitle Two')
+    expect(root.querySelectorAll('li').length).toBeGreaterThanOrEqual(2)
+    const checkbox = root.querySelector('input[type="checkbox"]') as HTMLInputElement | null
+    expect(checkbox).not.toBeNull()
+    expect(checkbox?.disabled).toBe(true)
+    expect(checkbox?.checked).toBe(true)
+
+    expect(root.querySelector('table')).toBeInTheDocument()
+    expect(root.querySelector('th')).toHaveTextContent('ColA')
+    const cells = root.querySelectorAll('td')
+    expect(cells[0]).toHaveTextContent('val1')
+    expect(cells[1]).toHaveTextContent('val2')
+    expect(root.querySelector('pre code')).toHaveTextContent('const x = 42')
+    expect(container.querySelector('script')).toBeNull()
+
+    const safeLink = screen.getByRole('link', { name: 'Safe Link' })
+    expect(safeLink).toHaveAttribute('title', 'https://github.com/Gaku-Mod-Tools/GakuLoader')
+    const clickEvt = new MouseEvent('click', { bubbles: true, cancelable: true })
+    safeLink.dispatchEvent(clickEvt)
+    expect(clickEvt.defaultPrevented).toBe(true)
+    expect(openSpy).toHaveBeenCalledWith('https://github.com/Gaku-Mod-Tools/GakuLoader')
+
+    // javascript: link rendered as plain span, not anchor
+    const jsText = screen.getByText('Bad JS')
+    expect(jsText.tagName.toLowerCase()).toBe('span')
+    expect(jsText.closest('a')).toBeNull()
+
+    // https:// image renders as <img>, http:// image falls back to alt text span
+    const imgs = root.querySelectorAll('img')
+    expect(imgs).toHaveLength(1)
+    expect(imgs[0]).toHaveAttribute('src', 'https://example.com/ok.png')
+    expect(screen.getByText('UnsafeImg')).toBeInTheDocument()
+
+    openSpy.mockRestore()
+  })
+
+  it('switches DetailModal Release Notes tab by version and renders Markdown in install plan', async () => {
+    const user = userEvent.setup()
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('detail-btn-gaku.motion')).toBeInTheDocument()
+    })
+
+    // 1. Open GakuMotion detail -> README renders as Markdown
+    fireEvent.click(screen.getByTestId('detail-btn-gaku.motion'))
+    await waitFor(() => {
+      expect(screen.getByTestId('detail-docs-content')).toBeInTheDocument()
+    })
+    const docsEl = screen.getByTestId('detail-docs-content')
+    expect(docsEl.querySelector('h1')).toHaveTextContent('GakuMotion')
+    expect(docsEl.querySelector('table')).toBeInTheDocument()
+    expect(docsEl.querySelector('pre code')).toHaveTextContent('gaku_status')
+
+    // 2. Release Notes tab shows 0.8.0 notes and switches dynamically when channel changes to prerelease
+    fireEvent.click(screen.getByTestId('detail-tab-release-notes'))
+    await waitFor(() => {
+      expect(screen.getByTestId('release-notes-meta')).toHaveTextContent('v0.8.0')
+      expect(screen.getByTestId('detail-docs-content')).toHaveTextContent('v0.8.0 变更内容')
+    })
+
+    await user.click(screen.getByTestId('detail-channel-select'))
+    await waitFor(() => {
+      expect(screen.getByRole('option', { name: '预发布版' })).toBeInTheDocument()
+    })
+    await user.click(screen.getByRole('option', { name: '预发布版' }))
+    await waitFor(() => {
+      expect(screen.getByTestId('release-notes-meta')).toHaveTextContent('v0.9.0-beta.1')
+      expect(screen.getByTestId('detail-docs-content')).toHaveTextContent('v0.9.0-beta.1 预发布')
+    })
+
+    fireEvent.click(screen.getByTestId('close-detail-btn'))
+    await waitFor(() => {
+      expect(screen.queryByTestId('detail-modal')).not.toBeInTheDocument()
+    })
+
+    // 3. Entry with empty releaseNotes shows concise empty notice
+    fireEvent.click(screen.getByTestId('detail-btn-legacy.unsafe-cam'))
+    await waitFor(() => {
+      expect(screen.getByTestId('detail-tab-release-notes')).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByTestId('detail-tab-release-notes'))
+    await waitFor(() => {
+      expect(screen.getByTestId('detail-no-release-notes')).toHaveTextContent('暂无发行说明')
+    })
+    fireEvent.click(screen.getByTestId('close-detail-btn'))
+
+    // 4. Install plan panel renders target version Markdown release notes
+    fireEvent.click(screen.getByTestId('detail-btn-gakuloader.core'))
+    await waitFor(() => {
+      expect(screen.getByTestId('detail-install-btn')).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByTestId('detail-install-btn'))
+    await waitFor(() => {
+      expect(screen.getByTestId('install-plan-panel')).toBeInTheDocument()
+      expect(screen.getByTestId('install-plan-release-notes')).toBeInTheDocument()
+    })
+    const planNotes = screen.getByTestId('install-plan-release-notes')
+    expect(planNotes.querySelector('h3')).toHaveTextContent('Loader v1.3.0')
+    expect(planNotes.querySelector('a')).toHaveAttribute(
+      'href',
+      'https://github.com/Gaku-Mod-Tools/GakuLoader/releases/tag/v1.3.0',
+    )
+  })
+
+  it('requires confirmation with release notes before updating plugins or Loader in InstalledView', async () => {
+    const requestSpy = vi.spyOn(mockBridge, 'request')
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('tab-installed')).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByTestId('tab-installed'))
+    await waitFor(() => {
+      expect(screen.getByTestId('installed-update-btn-gaku.motion')).toBeInTheDocument()
+    })
+
+    // 1. Plugin row update dialog: cancel does NOT call package.install
+    fireEvent.click(screen.getByTestId('installed-update-btn-gaku.motion'))
+    await waitFor(() => {
+      expect(screen.getByTestId('confirm-update-dialog')).toBeInTheDocument()
+    })
+    expect(screen.getByTestId('confirm-update-versions')).toHaveTextContent('v0.7.0 → v0.8.0')
+    expect(screen.getByTestId('confirm-update-release-notes')).toHaveTextContent('v0.8.0 变更内容')
+    fireEvent.click(screen.getByTestId('cancel-update-btn'))
+    await waitFor(() => {
+      expect(screen.queryByTestId('confirm-update-dialog')).not.toBeInTheDocument()
+    })
+    expect(requestSpy).not.toHaveBeenCalledWith('package.install', expect.anything())
+
+    // 2. Loader update dialog: confirm triggers package.install for gakuloader.core
+    fireEvent.click(screen.getByTestId('stage-loader-update-btn'))
+    await waitFor(() => {
+      expect(screen.getByTestId('confirm-update-dialog')).toBeInTheDocument()
+    })
+    expect(screen.getByTestId('confirm-update-versions')).toHaveTextContent('v1.2.0 → v1.3.0')
+    expect(screen.getByTestId('confirm-update-release-notes')).toHaveTextContent('Ed25519')
+    fireEvent.click(screen.getByTestId('confirm-update-btn'))
+    await waitFor(() => {
+      expect(requestSpy).toHaveBeenCalledWith('package.install', { packageId: 'gakuloader.core' })
+    })
+  })
+
+  it('labels supplemental github-discovered entries clearly without false conflict verdicts', async () => {
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('catalog-card-moddir.camera-preset')).toBeInTheDocument()
+    })
+
+    expect(screen.getByTestId('unreviewed-badge-moddir.camera-preset')).toHaveTextContent('未审核')
+    expect(screen.getByTestId('unreviewed-badge-moddir.camera-preset')).toHaveAttribute(
+      'title',
+      expect.stringContaining('Mod-Directory'),
+    )
+    expect(screen.queryByTestId('compat-badge-moddir.camera-preset')).not.toBeInTheDocument()
+
+    // Direct unit check on resolveEntryCompatibility for supplemental entry with no compatibility declaration
+    const snap = await mockBridge.request('state.get', {})
+    const bareEntry = {
+      ...snap.catalog.find((c) => c.id === 'moddir.camera-preset')!,
+      compatibility: undefined,
+      minLoaderVersion: '',
+      conflicts: [],
+    }
+    const verdictZh = resolveEntryCompatibility(bareEntry, snap, 'zh-CN')
+    expect(verdictZh.status).toBe('unknown')
+    expect(verdictZh.source).toBe('supplemental')
+    expect(verdictZh.tooltip).toContain('未声明兼容范围（不保证兼容）')
+
+    const verdictEn = resolveEntryCompatibility(bareEntry, snap, 'en')
+    expect(verdictEn.status).toBe('unknown')
+    expect(verdictEn.tooltip).toContain('Compatibility range not declared')
   })
 })
