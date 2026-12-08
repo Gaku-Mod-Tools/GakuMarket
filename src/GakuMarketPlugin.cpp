@@ -353,7 +353,7 @@ GakuStatus Activate(const GakuHostApi* host, void** pluginState) {
 
     PluginContext* rawCtx = ctx.get();
     GakuMarket::WebPanel::HostHooks hooks;
-    hooks.pluginVersion = "1.0.1";
+    hooks.pluginVersion = "1.0.2";
     hooks.localRoot = ctx->localRoot;
     hooks.dataRoot = ctx->dataRoot;
     hooks.assetsDir = [rawCtx]() { return rawCtx->assetsDir; };
@@ -576,7 +576,7 @@ extern "C" GAKU_PLUGIN_EXPORT GakuStatus GakuPlugin_Query(
     desc.structSize = sizeof(GakuPluginDescriptor);
     desc.id = "gaku.market";
     desc.name = "GakuMarket";
-    desc.version = "1.0.1";
+    desc.version = "1.0.2";
     desc.activate = &Activate;
     desc.shutdown = &Shutdown;
     *output = desc;

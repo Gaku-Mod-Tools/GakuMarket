@@ -38,7 +38,7 @@ struct HostHooks {
     std::function<bool(const std::string& url, std::string& outError)> openExternalUrl;
     std::filesystem::path localRoot;
     std::filesystem::path dataRoot;
-    std::string pluginVersion{"1.0.1"};
+    std::string pluginVersion{"1.0.2"};
 };
 
 struct CmdResult {
