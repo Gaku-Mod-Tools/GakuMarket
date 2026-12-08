@@ -94,6 +94,7 @@ class MarketStore {
   private unsubs: Array<() => void> = []
   private detailAbort: AbortController | null = null
   private detailSeq = 0
+  private planSeq = 0
 
   getSnapshot = (): MarketStoreState => this.state
 
@@ -116,11 +117,13 @@ class MarketStore {
   }
 
   clearPlan(): void {
+    ++this.planSeq
     this.setState({ activePlan: null })
   }
 
   closeDetail(): void {
     this.cancelInFlightDetail()
+    ++this.planSeq
     this.setState({
       selectedDetail: null,
       activePlan: null,
@@ -192,6 +195,10 @@ class MarketStore {
         }
       }),
       bridge.on('job.completed', (job) => {
+        if (job.ok && job.kind === 'package.install') {
+          this.clearNotice()
+          return
+        }
         if (!job.ok) {
           const unmanagedMatch = /Unmanaged file\(s\) already exist on disk and require confirmReplace:\s*(.+)$/i.exec(
             job.message,
@@ -332,6 +339,7 @@ class MarketStore {
     const ctrl = new AbortController()
     this.detailAbort = ctrl
     const lang = requestedLang ?? this.getLang()
+    if (!existingOpen) ++this.planSeq
 
     this.setState({
       selectedDetail: localMatch,
@@ -405,6 +413,7 @@ class MarketStore {
   ): Promise<InstallPlan | null> {
     const bridge = getMarketBridge()
     if (!bridge) return null
+    const requestId = ++this.planSeq
     try {
       const plan = await bridge.request('package.planInstall', {
         packageId,
@@ -416,12 +425,14 @@ class MarketStore {
         confirmOverwrite: opts?.confirmOverwrite,
         feedId: opts?.feedId,
       })
-      this.setState({ activePlan: plan })
+      if (requestId === this.planSeq) this.setState({ activePlan: plan })
       return plan
     } catch (err) {
-      this.setState({
-        notice: { kind: 'error', text: tf(this.getLang(), 'errPlanInstall', { detail: errorDetail(err) }) },
-      })
+      if (requestId === this.planSeq) {
+        this.setState({
+          notice: { kind: 'error', text: tf(this.getLang(), 'errPlanInstall', { detail: errorDetail(err) }) },
+        })
+      }
       return null
     }
   }

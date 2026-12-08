@@ -553,6 +553,81 @@ void TestTrustClampingDedupWithdrawnAndOriginPinning() {
     CHECK(!planWithdrawn.allowed);
 }
 
+void TestOnlyNewerVersionsAreUpdates() {
+    using namespace GakuMarket;
+    using namespace GakuMarket::Catalog;
+
+    CatalogEntry motion;
+    motion.manifest.id = "gakumotion";
+    motion.manifest.install.entryDll = "GakuMotion.dll";
+    ReleaseAssetInfo installedRc;
+    installedRc.version = "0.2.0-rc.2";
+    installedRc.prerelease = true;
+    ReleaseAssetInfo oldStable;
+    oldStable.version = "0.1.1";
+    motion.releases = {oldStable, installedRc};
+
+    InstallReceipt receipt;
+    receipt.packageId = motion.manifest.id;
+    receipt.version = installedRc.version;
+    receipt.channel = ReleaseChannel::Prerelease;
+    std::map<std::string, InstallReceipt> receipts{{receipt.packageId, receipt}};
+    MarketConfig config;
+    HostBuildSnapshot host;
+    host.loaderVersion = "1.2.1";
+
+    auto noUpdate = ResolveInstallPlan(receipt.packageId, {motion}, receipts, {}, host, config);
+    CHECK(!noUpdate.allowed && noUpdate.steps.empty());
+    CHECK(noUpdate.blockReason.starts_with("No newer release"));
+
+    auto stable = ResolveInstallPlan(receipt.packageId, {motion}, receipts, {}, host, config,
+        "", ReleaseChannel::Stable);
+    CHECK(!stable.allowed && stable.steps.empty());
+    CHECK(stable.blockReason.find("older than the installed version") != std::string::npos);
+
+    config.packagePrefs[receipt.packageId] = {ReleaseChannel::Stable, oldStable.version};
+    CHECK(!ResolveInstallPlan(receipt.packageId, {motion}, receipts, {}, host, config).allowed);
+    auto explicitDowngrade = ResolveInstallPlan(receipt.packageId, {motion}, receipts, {}, host, config,
+        oldStable.version);
+    CHECK(explicitDowngrade.allowed && explicitDowngrade.steps.size() == 1);
+    CHECK(explicitDowngrade.steps[0].isDowngrade && !explicitDowngrade.steps[0].isUpdate);
+    config.packagePrefs.clear();
+
+    auto nextRc = installedRc;
+    nextRc.version = "0.2.0-rc.3";
+    motion.releases.push_back(nextRc);
+    auto update = ResolveInstallPlan(receipt.packageId, {motion}, receipts, {}, host, config);
+    CHECK(update.allowed && update.steps.size() == 1);
+    CHECK(update.steps[0].isUpdate && update.steps[0].targetVersion == nextRc.version);
+
+    LocalPluginInfo loadedMotion;
+    loadedMotion.pluginId = receipt.packageId;
+    loadedMotion.version = "0.2.0";
+    CHECK(!ResolveInstallPlan(receipt.packageId, {motion}, receipts, {loadedMotion}, host, config).allowed);
+
+    CatalogEntry loader;
+    loader.manifest.id = "gakuloader.core";
+    loader.manifest.kind = "loader";
+    ReleaseAssetInfo loaderRelease;
+    loaderRelease.version = "v" + host.loaderVersion;
+    loader.releases = {loaderRelease};
+    CHECK(!ResolveInstallPlan(loader.manifest.id, {loader}, {}, {}, host, config).allowed);
+
+    LocalPluginInfo manualMotion;
+    manualMotion.dllFilename = "gakumotion.dll";
+    manualMotion.version = oldStable.version;
+    config.defaultChannel = ReleaseChannel::Prerelease;
+    auto takeover = ResolveInstallPlan(receipt.packageId, {motion}, {}, {manualMotion}, host, config);
+    CHECK(!takeover.allowed && takeover.requiresReplacement);
+    auto confirmed = ResolveInstallPlan(receipt.packageId, {motion}, {}, {manualMotion}, host, config,
+        "", std::nullopt, false, "", "", true);
+    CHECK(confirmed.allowed && confirmed.steps[0].isReplacement && confirmed.steps[0].isUpdate);
+    manualMotion.version = nextRc.version;
+    auto lowerTakeover = ResolveInstallPlan(receipt.packageId, {motion}, {}, {manualMotion}, host, config,
+        "", ReleaseChannel::Stable, false, "", "", true);
+    CHECK(!lowerTakeover.allowed && !lowerTakeover.requiresReplacement);
+}
+
 void TestDependencyConflictAndOwnershipResolver() {
     using namespace GakuMarket;
     using namespace GakuMarket::Catalog;
@@ -1039,7 +1114,7 @@ void TestForkIdentityChannelSortingAndReplacement() {
     // Cross-repo Fork conflict: installed from crested-ezios/GakuMotion -> planning 54yq/GakuMotion requires replacement!
     InstallReceipt installedRec;
     installedRec.packageId = "gakumotion";
-    installedRec.version = "0.8.0";
+    installedRec.version = "0.7.9";
     installedRec.originTier = TrustTier::Curated;
     installedRec.originFeedId = "curated";
     installedRec.repoFullName = "crested-ezios/GakuMotion";
@@ -1056,6 +1131,7 @@ void TestForkIdentityChannelSortingAndReplacement() {
         "", std::nullopt, false, "", "crested-ezios/GakuMotion", false);
     CHECK(sameRepoPlan.allowed);
     CHECK(!sameRepoPlan.requiresReplacement);
+    CHECK(sameRepoPlan.steps[0].isUpdate);
 
     // Installing different Fork without confirmReplace is blocked with requiresReplacement
     const auto forkBlockedPlan = ResolveInstallPlan(
@@ -1073,6 +1149,8 @@ void TestForkIdentityChannelSortingAndReplacement() {
     CHECK(forkReplacePlan.steps.size() == 1);
     CHECK(forkReplacePlan.steps[0].repoFullName == "54yq/GakuMotion");
     CHECK(forkReplacePlan.steps[0].targetVersion == "0.8.0+gaku1");
+    CHECK(forkReplacePlan.steps[0].isReplacement);
+    CHECK(!forkReplacePlan.steps[0].isUpdate);
 
     // Verify icon / iconDark resolution and China mirror rewrite in Bridge snapshot
     PluginManifest iconMan;
@@ -1861,6 +1939,12 @@ void TestPhase2RevisionContractAndAbi() {
 
     InstallReceipt recRev1 = recUnknownRev;
     recRev1.revision = 1u;
+    LocalPluginInfo loaded;
+    loaded.pluginId = recRev1.packageId;
+    loaded.version = "1.1.0";
+    const auto staleReceiptRes = Staging::RunAutoStageOfficial(
+        http, cfg, localRoot, dataRoot, cat, {{"gaku.offrev", recRev1}}, host, {loaded});
+    CHECK(staleReceiptRes.newlyStaged.empty());
     const auto revUpdateRes = Staging::RunAutoStageOfficial(
         http, cfg, localRoot, dataRoot, cat, {{"gaku.offrev", recRev1}}, host);
     CHECK(revUpdateRes.newlyStaged.size() == 1);
@@ -2245,6 +2329,8 @@ void TestModDirectorySynthesisDedupAndForkAlignment() {
 | 项目 | 定位与关系 | 详情 | 最新更新时间 |
 | :--- | :--- | :--- | :--- |
 | [GakuMotion](https://github.com/crested-ezios/GakuMotion) / [MyuriKanao Fork](https://github.com/MyuriKanao/GakuMotion) | 基于 GakuLoader 的游戏原生演出扩展。 | — | 2026-12-02 |
+| [Assetless](https://github.com/sample/AssetlessGaku) | GakuLoader plugin with a non-ZIP release. | — | 2026-12-02 |
+| [Unreleased](https://github.com/sample/UnreleasedGaku) | GakuLoader plugin with no published release. | — | 2026-12-02 |
 
 ### VR 与沉浸式体验
 
@@ -2301,10 +2387,20 @@ void TestModDirectorySynthesisDedupAndForkAlignment() {
         ""
     };
 
+    http.routes["https://api.github.com/repos/sample/AssetlessGaku/releases?per_page=10"] = {
+        200, R"([{"tag_name":"v1.0.0","assets":[{"name":"Plugin.7z","browser_download_url":"https://github.com/sample/AssetlessGaku/releases/download/v1.0.0/Plugin.7z"}]}])", ""
+    };
+    http.routes["https://api.github.com/repos/sample/UnreleasedGaku/releases?per_page=10"] = {
+        200, R"([{"tag_name":"v1.0.0","draft":true,"assets":[]}])", ""
+    };
+
     // otokuso/GakuFSR4 hits 403 rate limit -> must STILL be retained using Mod-Directory fallback!
     http.routes["https://api.github.com/repos/otokuso/GakuFSR4"] = {403, R"({"message":"rate limit"})", ""};
     http.routes["https://raw.githubusercontent.com/otokuso/GakuFSR4/main/README.md"] = {
         200, "# GakuFSR4\n\nExperimental FSR 4 plugin for GakuLoader.\n", ""
+    };
+    http.routes["https://github.com/otokuso/GakuFSR4/releases.atom"] = {
+        200, R"(<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>v0.1.0</title></entry></feed>)", ""
     };
 
     MarketConfig cfg;
@@ -2322,6 +2418,8 @@ void TestModDirectorySynthesisDedupAndForkAlignment() {
     const CatalogEntry* vrOrig = nullptr;
     const CatalogEntry* vrFork = nullptr;
     const CatalogEntry* maa = nullptr;
+    const CatalogEntry* assetless = nullptr;
+    const CatalogEntry* unreleased = nullptr;
 
     for (const auto& e : res.entries) {
         if (e.repoFullName == "crested-ezios/GakuMotion") gmOrig = &e;
@@ -2330,7 +2428,22 @@ void TestModDirectorySynthesisDedupAndForkAlignment() {
         if (e.repoFullName == "KagaminTheMirror/gakumas-VRify") vrOrig = &e;
         if (e.repoFullName == "crested-ezios/gakumas-VRify") vrFork = &e;
         if (e.repoFullName == "SuperWaterGod/MaaGakumasu") maa = &e;
+        if (e.repoFullName == "sample/AssetlessGaku") assetless = &e;
+        if (e.repoFullName == "sample/UnreleasedGaku") unreleased = &e;
     }
+
+    CHECK(assetless != nullptr);
+    CHECK(assetless->hasPublishedRelease == true && !assetless->hasRelease && assetless->releases.empty());
+    CHECK(unreleased != nullptr);
+    CHECK(unreleased->hasPublishedRelease == false && !unreleased->hasRelease);
+    CHECK(fsr4 != nullptr);
+    CHECK(fsr4->hasPublishedRelease == true && !fsr4->hasRelease && fsr4->releases.empty());
+
+    CachedCatalogSnapshot cached;
+    CHECK(LoadCatalogCache(dataRoot, cached));
+    const auto cachedFsr4 = std::ranges::find(cached.entries, std::string("otokuso/GakuFSR4"), &CatalogEntry::repoFullName);
+    CHECK(cachedFsr4 != cached.entries.end());
+    CHECK(cachedFsr4->hasPublishedRelease == true && !cachedFsr4->hasRelease);
 
     CHECK(maa != nullptr);
     CHECK(maa->resultCategory == ResultCategory::OtherMod);
@@ -3193,6 +3306,7 @@ int main(int argc, char** argv) {
     RUN_TEST(TestMirrorRoutingAndPatNonLeak);
     RUN_TEST(TestZipSecurityAndDeflate);
     RUN_TEST(TestTrustClampingDedupWithdrawnAndOriginPinning);
+    RUN_TEST(TestOnlyNewerVersionsAreUpdates);
     RUN_TEST(TestDependencyConflictAndOwnershipResolver);
     RUN_TEST(TestBridgeAndStagingEndToEnd);
     RUN_TEST(TestForkIdentityChannelSortingAndReplacement);

@@ -275,6 +275,7 @@ struct ProvenanceSource {
     bool mentionsGakuLoader{false};
     std::string repoAbout;
     std::map<std::string, std::string> readmeLinesByLang;
+    std::optional<bool> hasPublishedRelease;
 };
 
 struct WithdrawnInfo {
@@ -330,6 +331,7 @@ struct CatalogEntry {
     std::string iconDarkUrl;
     std::string cachedIconDataUrl;
     std::string cachedIconDarkUrl;
+    std::optional<bool> hasPublishedRelease; // Independent of a compatible Market install asset.
 };
 
 struct InstallReceipt {
@@ -427,6 +429,8 @@ struct PlannedInstallStep {
     std::string repoFullName;
     bool isDependency{false};
     bool isUpdate{false};
+    bool isDowngrade{false};
+    bool isReplacement{false};
     bool requiresCoreUpdater{false};
 };
 

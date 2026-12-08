@@ -97,6 +97,22 @@ int ComparePackageReleaseVersion(
     std::string_view candVer,
     std::optional<uint32_t> candRev);
 
+struct InstalledPackageVersion {
+    std::string version;
+    std::optional<uint32_t> revision;
+};
+
+std::optional<InstalledPackageVersion> GetInstalledPackageVersion(
+    const CatalogEntry& entry,
+    const InstallReceipt* receipt,
+    const std::vector<LocalPluginInfo>& localPlugins,
+    const HostBuildSnapshot& hostInfo);
+
+PackagePreference GetPackagePreference(
+    const MarketConfig& config,
+    const std::string& packageId,
+    const InstallReceipt* receipt);
+
 // Resolves effective manifest for a specific release:
 // 1. Embedded release.releaseManifest
 // 2. Fetch & cache raw.githubusercontent.com/<repo>/<releaseTag>/gakuloader-plugin.json
@@ -164,7 +180,8 @@ OriginPinStatus CheckOriginPinning(
 std::optional<ReleaseAssetInfo> SelectBestRelease(
     const CatalogEntry& entry,
     ReleaseChannel channel,
-    const std::string& pinnedVersion = "");
+    const std::string& pinnedVersion = "",
+    const ProvenanceSource* source = nullptr);
 
 // Resolves install plan: minLoaderVersion, Origin Pinning, conflicts, recursive required dependencies,
 // and receipt ownedFiles[] collision detection.

@@ -21,13 +21,15 @@ import {
   formatVersionWithRevision,
   getEntryKey,
   getMaintainerDisplay,
-  hasPackageUpdate,
-  parseGakuDerivedRevision,
+  getReleasePreferences,
+  isExternalDownloadEntry,
+  resolvePackageAction,
   selectCandidateRelease,
   sortCatalogEntries,
 } from '@/lib/catalogUtils'
 import type { CatalogEntry, CatalogSortMode, DistributionChannel, MarketSnapshot } from '@/protocol'
 import { marketStore } from '@/store'
+import { ExternalDownloadButton } from './ExternalDownloadButton'
 import { isDarkAppearanceTheme, PluginIcon } from './PluginIcon'
 import { ChannelReviewBadges } from './TrustBadge'
 
@@ -194,42 +196,27 @@ export function DiscoverView({ snapshot }: { snapshot: MarketSnapshot }) {
           const localMatch = findLocalMatchForCatalogEntry(entry, snapshot)
           const isSameRepoInstalled = localMatch.isSameRepoInstalled
           const isUnmanagedLocal = localMatch.isUnmanagedLocalMatch
-          const hasConflictingInstall = localMatch.hasConflictingInstall
-          const pref = snapshot.packagePrefs[entry.id]
-          const channel = pref?.channel ?? snapshot.settings.defaultChannel
-          const candidateRelease = selectCandidateRelease(entry, channel, pref?.pinnedVersion)
+          const { channel, pinnedVersion } = getReleasePreferences(snapshot, entry.id)
+          const candidateRelease = selectCandidateRelease(entry, channel, pinnedVersion, localMatch.receipt)
+          const externalDownload = isExternalDownloadEntry(entry)
+          const action = externalDownload ? undefined : resolvePackageAction(localMatch, candidateRelease)
           const installedVersion = localMatch.installedVersion
           const installedRevision = localMatch.installedRevision
-          const hasUpdate =
-            hasPackageUpdate({
-              sameOrigin: isSameRepoInstalled || isUnmanagedLocal,
-              currentVersion: installedVersion,
-              currentRevision: installedRevision,
-              candidateVersion: candidateRelease?.version,
-              candidateRevision: candidateRelease?.revision,
-            }) ||
-            Boolean(
-              isUnmanagedLocal &&
-                candidateRelease &&
-                installedRevision == null &&
-                parseGakuDerivedRevision(candidateRelease.version) !== null &&
-                parseGakuDerivedRevision(installedVersion) === null,
-            )
-          const isForkEntry = entry.upstream?.relationship?.toLowerCase() === 'fork'
-          const displayVersion = formatCardVersion(entry, snapshot.catalog)
+          const hasUpdate = action === 'updateBtn' || action === 'takeoverUpdateBtn'
+          const showLocalVersion = (isSameRepoInstalled || isUnmanagedLocal) && !hasUpdate && installedVersion
+          const displayVersion = showLocalVersion
+            ? installedVersion
+            : formatCardVersion(entry, snapshot.catalog, candidateRelease?.version)
           const showRevZero = Boolean(
             hasUpdate &&
               candidateRelease &&
               installedVersion &&
               compareSemVer(installedVersion, candidateRelease.version) === 0,
           )
-          const versionLabel = displayVersion
-            ? isForkEntry
-              ? `v${displayVersion}`
-              : formatVersionWithRevision(displayVersion, candidateRelease?.revision ?? entry.revision, {
-                  showZero: showRevZero,
-                })
-            : ''
+          const displayRevision = showLocalVersion
+            ? installedRevision
+            : candidateRelease ? candidateRelease.revision : entry.revision
+          const versionLabel = formatVersionWithRevision(displayVersion, displayRevision, { showZero: showRevZero })
           const staged = snapshot.stagedOperations.some((s) => s.packageId === entry.id)
           const displayName = pickLocalizedText(entry.name, entry.localizedNames, lang)
           const displaySummary = pickLocalizedText(entry.summary, entry.localizedSummaries, lang)
@@ -289,27 +276,24 @@ export function DiscoverView({ snapshot }: { snapshot: MarketSnapshot }) {
                     >
                       {t(lang, 'detailsBtn')}
                     </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      disabled={!entry.hasRelease}
-                      onClick={() => {
-                        void marketStore.openDetail(entry.id, entry.repoFullName)
-                        void marketStore.planInstall(entry.id, { repoFullName: entry.repoFullName })
-                      }}
-                      data-testid={`install-btn-${testIdSuffix}`}
-                    >
-                      <RiDownload2Fill className="size-3.5" />
-                      {isSameRepoInstalled
-                        ? t(lang, 'updateBtn')
-                        : hasConflictingInstall
-                          ? t(lang, 'replaceBtn')
-                          : isUnmanagedLocal
-                            ? hasUpdate
-                              ? t(lang, 'takeoverUpdateBtn')
-                              : t(lang, 'takeoverBtn')
-                            : t(lang, 'installBtn')}
-                    </Button>
+                    {!staged && externalDownload && (
+                      <ExternalDownloadButton entry={entry} lang={lang} testId={`external-download-btn-${testIdSuffix}`} />
+                    )}
+                    {!staged && !externalDownload && (action || (!entry.hasRelease && !localMatch.installedVersion)) && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={!action || snapshot.busy.active}
+                        onClick={() => {
+                          void marketStore.openDetail(entry.id, entry.repoFullName)
+                          void marketStore.planInstall(entry.id, { repoFullName: entry.repoFullName, channel })
+                        }}
+                        data-testid={`install-btn-${testIdSuffix}`}
+                      >
+                        <RiDownload2Fill className="size-3.5" />
+                        {t(lang, action ?? 'installBtn')}
+                      </Button>
+                    )}
                   </div>
                 </div>
 
@@ -328,14 +312,14 @@ export function DiscoverView({ snapshot }: { snapshot: MarketSnapshot }) {
                       {versionLabel}
                     </span>
                   )}
-                  {hasUpdate && !(staged && isSameRepoInstalled) && (
+                  {hasUpdate && !staged && (
                     <Badge variant="outline" data-testid={`update-badge-${testIdSuffix}`}>
                       {t(lang, 'updateAvailableBadge')}
                     </Badge>
                   )}
                 </div>
                 <div className="flex flex-wrap items-center gap-1">
-                  {!entry.hasRelease && (
+                  {!externalDownload && !entry.hasRelease && (
                     <Badge
                       variant="outline"
                       className="text-muted-foreground"
@@ -346,7 +330,7 @@ export function DiscoverView({ snapshot }: { snapshot: MarketSnapshot }) {
                     </Badge>
                   )}
                   {staged && (isSameRepoInstalled || isUnmanagedLocal) ? (
-                    <Badge variant="default">{t(lang, 'stagedBadge')}</Badge>
+                    <Badge variant="default">{t(lang, 'restartPendingBadge')}</Badge>
                   ) : isUnmanagedLocal && !hasUpdate ? (
                     <Badge variant="outline" data-testid={`local-installed-${testIdSuffix}`}>
                       {t(lang, 'localInstalledBadge')}

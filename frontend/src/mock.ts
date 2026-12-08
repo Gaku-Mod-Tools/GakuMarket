@@ -1,5 +1,5 @@
 import { BridgeError } from './bridge/protocol'
-import { selectCandidateRelease } from './lib/catalogUtils'
+import { comparePackageVersion, findLocalMatchForCatalogEntry, getReleasePreferences, selectCandidateRelease } from './lib/catalogUtils'
 import type {
   CatalogEntry,
   InstallPlan,
@@ -644,6 +644,11 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
       },
     ]
 
+    for (const entry of catalog) {
+      const primary = entry.allSources.find((source) => source.feedId === entry.primaryFeedId)
+      if (primary) primary.releases = entry.releases
+    }
+
     this.snapshot = {
       host: {
         loaderVersion: '1.2.0',
@@ -910,26 +915,30 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
             (c) => c.id === p.packageId && (!repoHint || (c.repoFullName ?? '').toLowerCase() === repoHint),
           ) ?? this.snapshot.catalog.find((c) => c.id === p.packageId)
         if (!entry) throw new Error('Not found')
-        const rec = this.snapshot.receipts[entry.id]
-        const targetFeed = (p.feedId as string) || entry.primaryFeedId
-        const recRepo = (rec?.repoFullName ?? '').toLowerCase()
-        const candRepo = (entry.repoFullName ?? '').toLowerCase()
-        const crossRepoConflict = Boolean(rec && recRepo && candRepo && recRepo !== candRepo && !p.confirmReplace)
-        const localManual = !rec && entry.id !== 'gakuloader.core'
-          ? this.snapshot.localPlugins.find((lp) => lp.pluginId === entry.id)
-          : undefined
+        const local = findLocalMatchForCatalogEntry(entry, this.snapshot)
+        const rec = local.receipt
+        const pinnedSource = rec && local.isSameRepoInstalled && entry.allSources.some(
+          (source) => source.feedId === rec.originFeedId && source.tier === rec.originTier,
+        )
+        const targetFeed = (p.feedId as string) || (pinnedSource ? rec.originFeedId : entry.primaryFeedId)
+        const crossRepoConflict = Boolean(rec && local.hasConflictingInstall && !p.confirmReplace)
+        const localManual = !rec && entry.id !== 'gakuloader.core' ? local.localPlugin : undefined
         const localManualConflict = Boolean(localManual && !p.confirmReplace && !p.confirmOverwrite)
         const requiresReplacement = crossRepoConflict || localManualConflict
         const originSwitchNeeded = Boolean(
           !requiresReplacement && !p.confirmReplace && rec && rec.originFeedId !== targetFeed && !p.confirmOriginSwitch,
         )
-        const channel = ((p.channel as ReleaseChannel | undefined) ??
-          this.snapshot.packagePrefs[entry.id]?.channel ??
-          this.snapshot.settings.defaultChannel)
-        const requestedVer = (p.version as string | undefined) || this.snapshot.packagePrefs[entry.id]?.pinnedVersion
-        const chosenRel = selectCandidateRelease(entry, channel, requestedVer)
+        const pref = getReleasePreferences(this.snapshot, entry.id)
+        const channel = (p.channel as ReleaseChannel | undefined) ?? pref.channel
+        const requestedVer = (p.version as string | undefined) || pref.pinnedVersion
+        const chosenRel = selectCandidateRelease(entry, channel, requestedVer, rec)
+        const switchingOrigin = local.hasConflictingInstall || Boolean(rec && rec.originFeedId !== targetFeed)
+        const order = comparePackageVersion(local.installedVersion, local.installedRevision, chosenRel?.version, chosenRel?.revision)
+        const isDowngrade = !switchingOrigin && order > 0
+        const noChange = local.isSameRepoInstalled && !switchingOrigin && order === 0
+        const blockedVersion = noChange || (isDowngrade && !p.version)
         const plan: InstallPlan = {
-          allowed: !entry.withdrawn.withdrawn && Boolean(chosenRel) && !requiresReplacement && !originSwitchNeeded,
+          allowed: !entry.withdrawn.withdrawn && Boolean(chosenRel) && !requiresReplacement && !originSwitchNeeded && !blockedVersion,
           requiresReplacement,
           conflictingPackageId: crossRepoConflict
             ? rec?.packageId
@@ -950,13 +959,13 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
             ? entry.withdrawn.reason
             : !chosenRel
               ? 'No release asset available'
-              : crossRepoConflict
+              : crossRepoConflict && rec
                 ? `Conflicting repository installed for ${entry.id} (${rec.repoFullName} v${rec.version}). Replace existing plugin to install from ${entry.repoFullName}.`
                 : localManualConflict
                   ? `Unmanaged local plugin already installed for ${entry.id} (${localManual?.dllFilename}). Confirm overwrite to continue.`
-                  : originSwitchNeeded
+                  : originSwitchNeeded && rec
                     ? `Origin Pinning: installed from ${rec.originTier} (${rec.originFeedId}), candidate is ${entry.primaryTier} (${targetFeed}).`
-                    : '',
+                    : blockedVersion ? 'No newer release available' : '',
           originPin: {
             pinned: Boolean(rec),
             originMatches: !rec || (!crossRepoConflict && rec.originFeedId === targetFeed),
@@ -982,7 +991,9 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
                   feedId: targetFeed,
                   repoFullName: entry.repoFullName,
                   isDependency: false,
-                  isUpdate: Boolean(rec),
+                  isUpdate: !switchingOrigin && order < 0,
+                  isDowngrade,
+                  isReplacement: switchingOrigin || Boolean(localManual),
                   requiresCoreUpdater: entry.kind === 'loader',
                 },
               ]
@@ -1000,11 +1011,10 @@ export class MockMarketBridgeClient implements MarketBridgeClient {
           this.snapshot.catalog.find(
             (c) => c.id === p.packageId && (!repoHint || (c.repoFullName ?? '').toLowerCase() === repoHint),
           ) ?? this.snapshot.catalog.find((c) => c.id === p.packageId)
-        const channel = ((p.channel as ReleaseChannel | undefined) ??
-          (entry ? this.snapshot.packagePrefs[entry.id]?.channel : undefined) ??
-          this.snapshot.settings.defaultChannel)
-        const requestedVer = (p.version as string | undefined) || (entry ? this.snapshot.packagePrefs[entry.id]?.pinnedVersion : undefined)
-        const chosenRel = entry ? selectCandidateRelease(entry, channel, requestedVer) ?? entry.releases[0] : undefined
+        const pref = getReleasePreferences(this.snapshot, String(p.packageId))
+        const channel = (p.channel as ReleaseChannel | undefined) ?? pref.channel
+        const requestedVer = (p.version as string | undefined) || pref.pinnedVersion
+        const chosenRel = entry && selectCandidateRelease(entry, channel, requestedVer, this.snapshot.receipts[entry.id])
         if (entry && chosenRel) {
           this.snapshot.stagedOperations = this.snapshot.stagedOperations.filter((o) => o.packageId !== entry.id)
           this.snapshot.stagedOperations.push({

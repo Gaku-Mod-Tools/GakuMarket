@@ -17,17 +17,21 @@ import { Separator } from '@/components/ui/separator'
 import { Skeleton } from '@/components/ui/skeleton'
 import { pickLocalizedText, t, tf, tierLabel } from '@/i18n'
 import {
-  comparePackageVersion,
+  compareSemVer,
   extractRepoHost,
-  findCatalogMatchForLocal,
+  findLocalMatchForCatalogEntry,
   formatCardVersion,
   formatVersionWithRevision,
-  matchesInstalledReceipt,
+  getCandidateSourceReleases,
+  getReleasePreferences,
+  isExternalDownloadEntry,
   resolveEntryCompatibility,
+  resolvePackageAction,
   selectCandidateRelease,
 } from '@/lib/catalogUtils'
 import type { CatalogEntry, InstallPlan, MarketSnapshot, ReleaseChannel } from '@/protocol'
 import { marketStore } from '@/store'
+import { ExternalDownloadButton } from './ExternalDownloadButton'
 import { MarkdownView } from './MarkdownView'
 import { isDarkAppearanceTheme, PluginIcon } from './PluginIcon'
 import { ChannelReviewBadges, TrustBadge } from './TrustBadge'
@@ -46,11 +50,12 @@ export function DetailModal({
   loadError?: string | null
 }) {
   const lang = snapshot.settings.language
-  const pref = snapshot.packagePrefs[entry.id]
-  const receipt = snapshot.receipts[entry.id]
+  const localMatch = findLocalMatchForCatalogEntry(entry, snapshot)
+  const { receipt } = localMatch
+  const pref = getReleasePreferences(snapshot, entry.id, receipt)
   const [docTab, setDocTab] = React.useState<'readme' | 'releaseNotes' | 'changelog'>('readme')
-  const [channel, setChannel] = React.useState<ReleaseChannel>(pref?.channel ?? snapshot.settings.defaultChannel)
-  const [pinnedVersion, setPinnedVersion] = React.useState<string>(pref?.pinnedVersion ?? '')
+  const [channel, setChannel] = React.useState<ReleaseChannel>(pref.channel)
+  const [pinnedVersion, setPinnedVersion] = React.useState(pref.pinnedVersion)
 
   React.useEffect(() => {
     setDocTab('readme')
@@ -72,35 +77,24 @@ export function DetailModal({
 
   const displayName = pickLocalizedText(entry.name, entry.localizedNames, lang)
   const displaySummary = pickLocalizedText(entry.summary, entry.localizedSummaries, lang)
-  const displayVersion = formatCardVersion(entry, snapshot.catalog)
-  const isForkEntry = entry.upstream?.relationship?.toLowerCase() === 'fork'
-  const selectedRelease = selectCandidateRelease(entry, channel, pinnedVersion || undefined) ?? entry.releases[0]
-  const headerVersionText = displayVersion
-    ? isForkEntry
-      ? `v${displayVersion}`
-      : formatVersionWithRevision(displayVersion, selectedRelease?.revision ?? entry.revision, {
-          showZero: Boolean(
-            receipt &&
-              selectedRelease &&
-              receipt.version === selectedRelease.version &&
-              receipt.revision != null &&
-              selectedRelease.revision != null &&
-              receipt.revision !== selectedRelease.revision,
-          ),
-        })
-    : ''
-  const isSameRepoInstalled =
-    entry.id === 'gakuloader.core'
-      ? !receipt || matchesInstalledReceipt(entry, receipt)
-      : matchesInstalledReceipt(entry, receipt)
-  const hasUnmanagedLocal =
-    !receipt &&
-    entry.id !== 'gakuloader.core' &&
-    snapshot.localPlugins.some((lp) => {
-      const m = findCatalogMatchForLocal(lp, snapshot.catalog)
-      return m?.id === entry.id
-    })
-  const hasConflictingInstall = Boolean(receipt && !matchesInstalledReceipt(entry, receipt)) || hasUnmanagedLocal
+  const selectedRelease = selectCandidateRelease(entry, channel, pinnedVersion, receipt)
+  const externalDownload = isExternalDownloadEntry(entry)
+  const action = externalDownload ? undefined : resolvePackageAction(localMatch, selectedRelease, Boolean(pinnedVersion))
+  const staged = snapshot.stagedOperations.some((operation) => operation.packageId === entry.id)
+  const displayVersion = formatCardVersion(
+    entry, snapshot.catalog, selectedRelease?.version ?? (entry.hasRelease ? '' : entry.version ?? ''),
+  )
+  const showRevZero = Boolean(
+    selectedRelease && localMatch.installedRevision != null && selectedRelease.revision != null &&
+      compareSemVer(localMatch.installedVersion, selectedRelease.version) === 0 &&
+      localMatch.installedRevision !== selectedRelease.revision,
+  )
+  const headerVersionText = formatVersionWithRevision(
+    displayVersion, selectedRelease ? selectedRelease.revision : entry.revision, { showZero: showRevZero },
+  )
+  const localVersionText = formatVersionWithRevision(localMatch.installedVersion, localMatch.installedRevision, {
+    showZero: showRevZero,
+  })
 
   const exactReadme = entry.readmeByLang?.[lang]
   const readmeText =
@@ -116,22 +110,18 @@ export function DetailModal({
     Boolean(entry.readmeByLang?.default) &&
     Boolean(entry.attemptedReadmeLangs?.includes(lang))
 
-  const channelReleases = entry.releases.filter((r) => channel === 'prerelease' || !r.prerelease)
+  const sourceReleases = getCandidateSourceReleases(entry, receipt) ?? []
+  const releases = [...sourceReleases, ...entry.releases]
+  const versionOptions = new Set(releases
+    .filter((r) => channel === 'prerelease' || !r.prerelease || r.version === pinnedVersion)
+    .map((r) => r.version))
   const releaseVersionCounts = new Map<string, number>()
-  for (const r of channelReleases) {
+  for (const r of sourceReleases.length > 0 ? sourceReleases : entry.releases) {
     releaseVersionCounts.set(r.version, (releaseVersionCounts.get(r.version) ?? 0) + 1)
   }
-  const uniqueChannelReleases = Array.from(
-    channelReleases
-      .reduce((map, r) => {
-        const prev = map.get(r.version)
-        if (!prev || comparePackageVersion(prev.version, prev.revision, r.version, r.revision) < 0) {
-          map.set(r.version, r)
-        }
-        return map
-      }, new Map<string, (typeof channelReleases)[number]>())
-      .values(),
-  )
+  const uniqueChannelReleases = Array.from(versionOptions)
+    .map((version) => selectCandidateRelease(entry, channel, version, receipt))
+    .filter((release) => release !== undefined)
   const compatVerdict = resolveEntryCompatibility(entry, snapshot, lang)
   const headerVersionMeta = selectedRelease
     ? [
@@ -145,13 +135,11 @@ export function DetailModal({
     : ''
   const primaryPlanStep = plan ? plan.steps.find((s) => s.packageId === entry.id) ?? plan.steps[0] : undefined
   const planRelease = primaryPlanStep
-    ? entry.releases.find(
+    ? releases.find(
         (r) =>
           r.version === primaryPlanStep.targetVersion &&
-          (primaryPlanStep.targetRevision == null ||
-            r.revision == null ||
-            r.revision === primaryPlanStep.targetRevision),
-      ) ?? entry.releases.find((r) => r.version === primaryPlanStep.targetVersion)
+          (r.revision ?? null) === (primaryPlanStep.targetRevision ?? null),
+      ) ?? releases.find((r) => r.version === primaryPlanStep.targetVersion)
     : selectedRelease
   const planReleaseNotesEl = planRelease?.releaseNotes?.trim() ? (
     <div className="space-y-1" data-testid="install-plan-release-notes">
@@ -167,10 +155,10 @@ export function DetailModal({
     </div>
   ) : null
 
-  const formatReleaseLabel = (r: (typeof channelReleases)[number]) => {
+  const formatReleaseLabel = (r: (typeof uniqueChannelReleases)[number]) => {
     const showZero =
       (releaseVersionCounts.get(r.version) ?? 0) > 1 ||
-      Boolean(receipt && receipt.version === r.version && receipt.revision != null)
+      Boolean(localMatch.installedVersion === r.version && localMatch.installedRevision != null)
     return `${formatVersionWithRevision(r.version, r.revision, { showZero })}${
       r.prerelease ? ` (${t(lang, 'prereleaseTag')})` : ''
     }`
@@ -210,9 +198,14 @@ export function DetailModal({
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-gaku-lg font-semibold">{displayName}</h2>
-                {headerVersionText && (
+                {headerVersionText && headerVersionText !== localVersionText && (
                   <span className="font-mono text-gaku-xs text-muted-foreground" data-testid="detail-version">
                     {headerVersionText}
+                  </span>
+                )}
+                {localVersionText && (
+                  <span className="text-gaku-xs text-muted-foreground" data-testid="detail-installed-version">
+                    {t(lang, 'installedBadge')} <span className="font-mono tabular-nums">{localVersionText}</span>
                   </span>
                 )}
                 {headerVersionMeta && (
@@ -264,61 +257,66 @@ export function DetailModal({
         <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4 text-gaku-sm">
           {/* Channel / Version / Install actions */}
           <div className="flex flex-wrap items-end gap-3 rounded-md border bg-muted/30 p-3">
-            <div className="space-y-1 text-gaku-xs">
-              <span className="block text-muted-foreground">{t(lang, 'channelLabel')}</span>
-              <Select
-                value={channel}
-                onValueChange={(v) => {
-                  const next = v as ReleaseChannel
-                  setChannel(next)
-                  void marketStore.setPackagePreferences(entry.id, { channel: next, pinnedVersion })
-                }}
-                items={{
-                  stable: t(lang, 'channelStable'),
-                  prerelease: t(lang, 'channelPrerelease'),
-                }}
-              >
-                <SelectTrigger className="h-7 px-2 text-gaku-xs" data-testid="detail-channel-select">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="stable" className="text-gaku-xs">{t(lang, 'channelStable')}</SelectItem>
-                  <SelectItem value="prerelease" className="text-gaku-xs">{t(lang, 'channelPrerelease')}</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
+            {!externalDownload && (
+              <>
+                <div className="space-y-1 text-gaku-xs">
+                  <span className="block text-muted-foreground">{t(lang, 'channelLabel')}</span>
+                  <Select
+                    value={channel}
+                    onValueChange={(v) => {
+                      const next = v as ReleaseChannel
+                      marketStore.clearPlan()
+                      setChannel(next)
+                      void marketStore.setPackagePreferences(entry.id, { channel: next, pinnedVersion })
+                    }}
+                    items={{
+                      stable: t(lang, 'channelStable'),
+                      prerelease: t(lang, 'channelPrerelease'),
+                    }}
+                  >
+                    <SelectTrigger className="h-7 px-2 text-gaku-xs" data-testid="detail-channel-select">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="stable" className="text-gaku-xs">{t(lang, 'channelStable')}</SelectItem>
+                      <SelectItem value="prerelease" className="text-gaku-xs">{t(lang, 'channelPrerelease')}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
 
-            <div className="space-y-1 text-gaku-xs">
-              <span className="block text-muted-foreground">{t(lang, 'versionPinLabel')}</span>
-              <Select
-                value={pinnedVersion}
-                onValueChange={(next) => {
-                  setPinnedVersion(next)
-                  void marketStore.setPackagePreferences(entry.id, { channel, pinnedVersion: next })
-                }}
-                items={{
-                  '': t(lang, 'latestInChannel'),
-                  ...Object.fromEntries(uniqueChannelReleases.map((r) => [r.version, formatReleaseLabel(r)])),
-                }}
-              >
-                <SelectTrigger className="h-7 px-2 text-gaku-xs" data-testid="detail-version-select">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="" className="text-gaku-xs">{t(lang, 'latestInChannel')}</SelectItem>
-                  {uniqueChannelReleases.map((r) => (
-                    <SelectItem
-                      key={`${r.version}-${r.revision ?? ''}-${r.releaseTag ?? ''}`}
-                      value={r.version}
-                      className="text-gaku-xs"
-                    >
-                      {formatReleaseLabel(r)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
+                <div className="space-y-1 text-gaku-xs">
+                  <span className="block text-muted-foreground">{t(lang, 'versionPinLabel')}</span>
+                  <Select
+                    value={pinnedVersion}
+                    onValueChange={(next) => {
+                      marketStore.clearPlan()
+                      setPinnedVersion(next)
+                      void marketStore.setPackagePreferences(entry.id, { channel, pinnedVersion: next })
+                    }}
+                    items={{
+                      '': t(lang, 'latestInChannel'),
+                      ...Object.fromEntries(uniqueChannelReleases.map((r) => [r.version, formatReleaseLabel(r)])),
+                    }}
+                  >
+                    <SelectTrigger className="h-7 px-2 text-gaku-xs" data-testid="detail-version-select">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="" className="text-gaku-xs">{t(lang, 'latestInChannel')}</SelectItem>
+                      {uniqueChannelReleases.map((r) => (
+                        <SelectItem
+                          key={`${r.version}-${r.revision ?? ''}-${r.releaseTag ?? ''}`}
+                          value={r.version}
+                          className="text-gaku-xs"
+                        >
+                          {formatReleaseLabel(r)}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </>
+            )}
             <div className="ml-auto flex items-center gap-2">
               {entry.repositoryUrl && (
                 <Button
@@ -331,32 +329,42 @@ export function DetailModal({
                   {extractRepoHost(entry.repositoryUrl) === 'gitee.com' ? 'Gitee' : 'GitHub'}
                 </Button>
               )}
-              <Button
-                type="button"
-                size="sm"
-                disabled={!entry.hasRelease}
-                onClick={() =>
-                  void marketStore.planInstall(entry.id, {
-                    repoFullName: entry.repoFullName,
-                    version: pinnedVersion || undefined,
-                    channel,
-                  })
-                }
-                data-testid="detail-install-btn"
-              >
-                <RiDownload2Fill className="size-3.5" />
-                {isSameRepoInstalled
-                  ? t(lang, 'updateBtn')
-                  : hasConflictingInstall
-                    ? t(lang, 'replaceBtn')
-                    : t(lang, 'installBtn')}
-              </Button>
+              {staged ? (
+                <Badge variant="default">{t(lang, 'restartPendingBadge')}</Badge>
+              ) : externalDownload ? (
+                <ExternalDownloadButton entry={entry} lang={lang} testId="detail-external-download-btn" />
+              ) : action && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={action === 'downgradeBtn' ? 'outline' : 'default'}
+                  disabled={snapshot.busy.active}
+                  onClick={() =>
+                    void marketStore.planInstall(entry.id, {
+                      repoFullName: entry.repoFullName,
+                      version: pinnedVersion || undefined,
+                      channel,
+                    })
+                  }
+                  data-testid="detail-install-btn"
+                >
+                  <RiDownload2Fill className="size-3.5" />
+                  {t(lang, action)}
+                </Button>
+              )}
             </div>
           </div>
 
-          {!entry.hasRelease && (
+          {!externalDownload && !entry.hasRelease && (
             <Alert variant="default" data-testid="detail-no-release-alert">
               <AlertDescription className="text-gaku-xs">{t(lang, 'noReleaseTooltip')}</AlertDescription>
+            </Alert>
+          )}
+          {!externalDownload && entry.hasRelease && !selectedRelease && (
+            <Alert variant="default">
+              <AlertDescription className="text-gaku-xs">
+                {t(lang, pinnedVersion ? 'pinnedReleaseUnavailable' : 'channelReleaseUnavailable')}
+              </AlertDescription>
             </Alert>
           )}
 
@@ -543,9 +551,13 @@ export function DetailModal({
                           (
                           {s.isDependency
                             ? t(lang, 'stepDependency')
-                            : s.isUpdate
-                              ? t(lang, 'stepUpdate')
-                              : t(lang, 'stepInstall')}
+                            : s.isDowngrade
+                              ? t(lang, 'stepDowngrade')
+                              : s.isReplacement
+                                ? t(lang, 'stepReplace')
+                                : s.isUpdate
+                                  ? t(lang, 'stepUpdate')
+                                  : t(lang, 'stepInstall')}
                           )
                         </span>
                       </li>

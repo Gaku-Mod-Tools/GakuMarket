@@ -510,9 +510,11 @@ bool PreparePackageInstallOrUpdate(
     receipt.repositoryUrl = finalManifest.repositoryUrl.empty()
         ? entry.manifest.repositoryUrl
         : finalManifest.repositoryUrl;
-    if (auto pit = config.packagePrefs.find(entry.manifest.id); pit != config.packagePrefs.end()) {
-        receipt.channel = pit->second.channel;
-        receipt.pinnedVersion = pit->second.pinnedVersion;
+    if (existingReceipt || config.packagePrefs.contains(entry.manifest.id)) {
+        const auto pref = Catalog::GetPackagePreference(config, entry.manifest.id,
+            existingReceipt ? &*existingReceipt : nullptr);
+        receipt.channel = pref.channel;
+        receipt.pinnedVersion = pref.pinnedVersion;
     } else {
         receipt.channel = release.prerelease ? ReleaseChannel::Prerelease : ReleaseChannel::Stable;
     }
@@ -902,7 +904,8 @@ AutoStageResult RunAutoStageOfficial(
     const std::filesystem::path& dataRoot,
     const std::vector<CatalogEntry>& catalog,
     const std::map<std::string, InstallReceipt>& receipts,
-    const HostBuildSnapshot& hostInfo) {
+    const HostBuildSnapshot& hostInfo,
+    const std::vector<LocalPluginInfo>& localPlugins) {
     AutoStageResult res;
     if (!config.autoStageOfficial) return res;
 
@@ -916,27 +919,17 @@ AutoStageResult RunAutoStageOfficial(
             (entry.manifest.kind == "loader");
         if (!isOfficialOrSystem) continue;
 
-        auto prefIt = config.packagePrefs.find(entry.manifest.id);
-        if (prefIt != config.packagePrefs.end() && prefIt->second.autoStageOptOut) continue;
         if (entry.allSources.empty()) continue;
 
         const ProvenanceSource& candSrc = entry.allSources.front();
         const std::string candRepo = !candSrc.repoFullName.empty() ? candSrc.repoFullName : entry.repoFullName;
 
-        std::string currentVer;
-        std::optional<uint32_t> currentRev;
         std::optional<InstallReceipt> existingReceipt;
         bool confirmCoreSeedTakeover = false;
 
         if (entry.manifest.id == "gakuloader.core") {
-            currentVer = hostInfo.loaderVersion;
             if (auto rit = receipts.find("gakuloader.core"); rit != receipts.end()) {
                 existingReceipt = rit->second;
-                if (rit->second.version == hostInfo.loaderVersion) {
-                    currentRev = rit->second.revision;
-                } else {
-                    existingReceipt->version = hostInfo.loaderVersion;
-                }
             } else {
                 InstallReceipt synth;
                 synth.packageId = "gakuloader.core";
@@ -951,8 +944,6 @@ AutoStageResult RunAutoStageOfficial(
             }
         } else if (auto rit = receipts.find(entry.manifest.id); rit != receipts.end()) {
             existingReceipt = rit->second;
-            currentVer = rit->second.version;
-            currentRev = rit->second.revision;
             if (rit->second.originTier != TrustTier::Official) continue; // Origin Pinning!
         } else {
             continue; // Not installed; auto-stage only updates installed official/system packages
@@ -962,23 +953,19 @@ AutoStageResult RunAutoStageOfficial(
             existingReceipt, candSrc.tier, candSrc.feedId, candSrc.sourceUrl, candRepo);
         if (!pin.originMatches) continue; // Never cross-repo or unknown-origin auto-update!
 
-        const ReleaseChannel chan = (prefIt != config.packagePrefs.end())
-            ? prefIt->second.channel
-            : config.defaultChannel;
-        const std::string pinned = (prefIt != config.packagePrefs.end())
-            ? prefIt->second.pinnedVersion
-            : "";
-
-        const auto bestRel = Catalog::SelectBestRelease(entry, chan, pinned);
+        const auto pref = Catalog::GetPackagePreference(config, entry.manifest.id,
+            confirmCoreSeedTakeover ? nullptr : &*existingReceipt);
+        if (pref.autoStageOptOut) continue;
+        const auto bestRel = Catalog::SelectBestRelease(entry, pref.channel, pref.pinnedVersion, &candSrc);
         if (!bestRel.has_value()) continue;
 
-        const auto curSem = SemVer::Parse(currentVer);
-        const auto candSem = SemVer::Parse(bestRel->version);
-        if (!curSem.valid || !candSem.valid) continue;
-        if (Catalog::ComparePackageReleaseVersion(
-                currentVer, currentRev, bestRel->version, bestRel->revision) >= 0) {
+        const auto installed = Catalog::GetInstalledPackageVersion(entry, &*existingReceipt, localPlugins, hostInfo);
+        if (!installed || Catalog::ComparePackageReleaseVersion(
+                installed->version, installed->revision, bestRel->version, bestRel->revision) >= 0) {
             continue;
         }
+        existingReceipt->version = installed->version;
+        existingReceipt->revision = installed->revision;
 
         bool alreadyStaged = false;
         for (const auto& p : pending) {
@@ -997,14 +984,14 @@ AutoStageResult RunAutoStageOfficial(
                 transport, config, localRoot, dataRoot,
                 entry, candSrc, *bestRel,
                 existingReceipt, true, staged, stageErr,
-                hostInfo, receipts, {}, confirmCoreSeedTakeover)) {
+                hostInfo, receipts, localPlugins, confirmCoreSeedTakeover)) {
             res.newlyStaged.push_back(staged);
             AutoStageHistoryEntry hist;
             hist.txId = staged.txId;
             hist.packageId = entry.manifest.id;
-            hist.fromVersion = currentVer;
+            hist.fromVersion = installed->version;
             hist.toVersion = bestRel->version;
-            hist.fromRevision = currentRev;
+            hist.fromRevision = installed->revision;
             hist.toRevision = bestRel->revision;
             hist.timestampUtc = Utils::CurrentUtcIso8601();
             hist.status = "staged";
@@ -1015,9 +1002,9 @@ AutoStageResult RunAutoStageOfficial(
             res.errors.push_back(entry.manifest.id + ": " + stageErr);
             AutoStageHistoryEntry hist;
             hist.packageId = entry.manifest.id;
-            hist.fromVersion = currentVer;
+            hist.fromVersion = installed->version;
             hist.toVersion = bestRel->version;
-            hist.fromRevision = currentRev;
+            hist.fromRevision = installed->revision;
             hist.toRevision = bestRel->revision;
             hist.timestampUtc = Utils::CurrentUtcIso8601();
             hist.status = "failed";

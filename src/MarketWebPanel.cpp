@@ -128,6 +128,7 @@ json SerializeCatalogEntry(const CatalogEntry& e, bool includeDocs, const Market
     j["distributionChannel"] = DistributionChannelToString(e.distributionChannel);
     j["reviewStatus"] = ReviewStatusToString(e.reviewStatus);
     j["hasRelease"] = e.hasRelease;
+    if (e.hasPublishedRelease) j["hasPublishedRelease"] = *e.hasPublishedRelease;
     j["unreviewed"] = e.unreviewed;
     j["resultCategory"] = ResultCategoryToString(e.resultCategory);
     j["unconfirmedCompatibility"] = e.unconfirmedCompatibility;
@@ -233,6 +234,8 @@ json SerializePlan(const InstallPlan& p) {
             {"repoFullName", s.repoFullName},
             {"isDependency", s.isDependency},
             {"isUpdate", s.isUpdate},
+            {"isDowngrade", s.isDowngrade},
+            {"isReplacement", s.isReplacement},
             {"requiresCoreUpdater", s.requiresCoreUpdater}
         });
     }
@@ -897,10 +900,11 @@ CmdResult Bridge::Dispatch(const std::string& method, const std::string& paramsJ
                 transport_, cfgCopy, hooks_.dataRoot, forceLive, forceHttp);
 
             HostBuildSnapshot hostInfo = hooks_.getHostBuildInfo ? hooks_.getHostBuildInfo() : HostBuildSnapshot{};
+            const auto localPlugins = hooks_.getLocalPlugins ? hooks_.getLocalPlugins() : std::vector<LocalPluginInfo>{};
             std::map<std::string, InstallReceipt> receipts = Catalog::LoadAllReceipts(hooks_.dataRoot);
             const auto autoRes = Staging::RunAutoStageOfficial(
                 transport_, cfgCopy, hooks_.localRoot, hooks_.dataRoot,
-                res.entries, receipts, hostInfo);
+                res.entries, receipts, hostInfo, localPlugins);
 
             {
                 std::lock_guard<std::mutex> lock(stateMutex_);
@@ -1323,7 +1327,8 @@ CmdResult Bridge::Dispatch(const std::string& method, const std::string& paramsJ
         const std::string pkgId = params.value("packageId", "");
         if (pkgId.empty()) return CmdResult::Err("invalid_params", "packageId is required");
         std::lock_guard<std::mutex> lock(stateMutex_);
-        auto& pref = config_.packagePrefs[pkgId];
+        const auto it = receipts_.find(pkgId);
+        auto pref = Catalog::GetPackagePreference(config_, pkgId, it == receipts_.end() ? nullptr : &it->second);
         if (params.contains("channel") && params["channel"].is_string()) {
             pref.channel = ChannelFromString(params["channel"].get<std::string>());
         }
@@ -1333,6 +1338,7 @@ CmdResult Bridge::Dispatch(const std::string& method, const std::string& paramsJ
         if (params.contains("autoStageOptOut") && params["autoStageOptOut"].is_boolean()) {
             pref.autoStageOptOut = params["autoStageOptOut"].get<bool>();
         }
+        config_.packagePrefs.insert_or_assign(pkgId, std::move(pref));
         std::string err;
         if (!Catalog::SaveConfig(hooks_.dataRoot, config_, err)) {
             return CmdResult::Err("io_error", err);
@@ -1369,6 +1375,7 @@ CmdResult Bridge::Dispatch(const std::string& method, const std::string& paramsJ
         const std::string jobId = "autostage-" + std::to_string(jobSeq.fetch_add(1));
         EnqueueJob(jobId, "updates.stageAllOfficial", [this](std::string& outMsg, bool& outOk) {
             HostBuildSnapshot hostInfo = hooks_.getHostBuildInfo ? hooks_.getHostBuildInfo() : HostBuildSnapshot{};
+            const auto localPlugins = hooks_.getLocalPlugins ? hooks_.getLocalPlugins() : std::vector<LocalPluginInfo>{};
             MarketConfig cfgCopy;
             std::vector<CatalogEntry> catCopy;
             {
@@ -1379,7 +1386,7 @@ CmdResult Bridge::Dispatch(const std::string& method, const std::string& paramsJ
             }
             const auto receipts = Catalog::LoadAllReceipts(hooks_.dataRoot);
             const auto res = Staging::RunAutoStageOfficial(
-                transport_, cfgCopy, hooks_.localRoot, hooks_.dataRoot, catCopy, receipts, hostInfo);
+                transport_, cfgCopy, hooks_.localRoot, hooks_.dataRoot, catCopy, receipts, hostInfo, localPlugins);
             {
                 std::lock_guard<std::mutex> lock(stateMutex_);
                 RefreshHostBannerLocked();

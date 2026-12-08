@@ -125,7 +125,8 @@ AutoStageResult RunAutoStageOfficial(
     const std::filesystem::path& dataRoot,
     const std::vector<CatalogEntry>& catalog,
     const std::map<std::string, InstallReceipt>& receipts,
-    const HostBuildSnapshot& hostInfo);
+    const HostBuildSnapshot& hostInfo,
+    const std::vector<LocalPluginInfo>& localPlugins = {});
 
 // Serializes a staging operation JSON object (exposed for unit tests).
 std::string BuildPendingUpdatesJson(

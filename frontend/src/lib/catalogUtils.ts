@@ -22,6 +22,26 @@ export function extractRepoHost(repoOrUrl?: string): string {
   return ''
 }
 
+export function isExternalDownloadEntry(entry: CatalogEntry): boolean {
+  return entry.resultCategory === 'potential-compatible' ||
+    (entry.resultCategory == null && entry.unconfirmedCompatibility === true)
+}
+
+export function getRepositoryReleasesUrl(repositoryUrl: string): string {
+  try {
+    const url = new URL(repositoryUrl)
+    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.port ||
+        !['github.com', 'gitee.com'].includes(url.hostname)) return ''
+    const match = /^\/([\w.-]+)\/([\w.-]+)\/?$/.exec(url.pathname)
+    if (!match) return ''
+    const repo = match[2].replace(/\.git$/i, '')
+    if (!repo || repo === '.' || repo === '..') return ''
+    return `https://${url.hostname}/${match[1]}/${repo}/releases`
+  } catch {
+    return ''
+  }
+}
+
 export function normalizeRepoFullName(repoOrUrl?: string): string {
   if (!repoOrUrl) return ''
   const trimmed = repoOrUrl.trim()
@@ -55,21 +75,6 @@ export function sameRepoIdentity(
   return true
 }
 
-export function parseGakuDerivedRevision(ver?: string | null): number | null {
-  if (!ver) return null
-  const plusIdx = ver.indexOf('+')
-  if (plusIdx < 0 || plusIdx + 1 >= ver.length) return null
-  const parts = ver.slice(plusIdx + 1).split('.')
-  for (let i = 0; i + 1 < parts.length; i++) {
-    if (parts[i].toLowerCase() !== 'gaku') continue
-    if (!/^\d+$/.test(parts[i + 1])) return null
-    const n = Number(parts[i + 1])
-    if (Number.isInteger(n) && n >= 0 && n <= 0xffffffff) return n
-    return null
-  }
-  return null
-}
-
 export function getEntryKey(entry: Pick<CatalogEntry, 'id' | 'entryKey' | 'repoFullName' | 'repositoryUrl'>): string {
   if (entry.entryKey) return entry.entryKey
   const repo = normalizeRepoFullName(entry.repoFullName || entry.repositoryUrl)
@@ -83,8 +88,8 @@ export function getMaintainerDisplay(entry: CatalogEntry, lang: UiLanguage): str
   return entry.maintainers?.[0] || entry.owner?.login || entry.authors?.[0] || ''
 }
 
-export function formatCardVersion(entry: CatalogEntry, catalog: CatalogEntry[]): string {
-  const raw = entry.releases[0]?.version || entry.version || ''
+export function formatCardVersion(entry: CatalogEntry, catalog: CatalogEntry[], version?: string): string {
+  const raw = version ?? (entry.releases[0]?.version || entry.version || '')
   if (!raw) return ''
   if (entry.upstream?.relationship?.toLowerCase() === 'fork' && !raw.includes('+')) {
     let baseVer = entry.upstream.baseVersion ? entry.upstream.baseVersion.split('+')[0] : ''
@@ -182,7 +187,7 @@ export interface ParsedSemVer {
 }
 
 export function normalizeRevision(rev?: number | null): number | null {
-  if (typeof rev === 'number' && Number.isInteger(rev) && rev >= 0) {
+  if (typeof rev === 'number' && Number.isInteger(rev) && rev >= 0 && rev <= 0xffffffff) {
     return rev
   }
   return null
@@ -200,9 +205,9 @@ export function parseSemVer(ver?: string | null): ParsedSemVer | null {
   if (dashIdx >= 0 && !preStr) return null
 
   const parts = coreStr.split('.')
-  if (parts.length < 2 || parts.length > 3) return null
-  const nums = [Number(parts[0]), Number(parts[1]), Number(parts[2] ?? '0')]
-  if (parts.some((p) => !/^\d+$/.test(p)) || nums.some((n) => !Number.isInteger(n) || n < 0)) {
+  if (parts.length !== 3) return null
+  const nums = parts.map(Number)
+  if (parts.some((p) => !/^(0|[1-9]\d*)$/.test(p)) || nums.some((n) => n > 0xffffffff)) {
     return null
   }
 
@@ -284,14 +289,9 @@ export function comparePackageVersion(
   if (!curVer || !candVer) return 0
   const a = parseSemVer(curVer)
   const b = parseSemVer(candVer)
-  if (a && b) {
-    const sv = compareParsedSemVer(a, b)
-    if (sv !== 0) return sv
-  } else {
-    const cleanA = curVer.trim().replace(/^v/i, '').split('+')[0]
-    const cleanB = candVer.trim().replace(/^v/i, '').split('+')[0]
-    if (cleanA !== cleanB) return 0
-  }
+  if (!a || !b) return 0
+  const sv = compareParsedSemVer(a, b)
+  if (sv !== 0) return sv
 
   const r1 = normalizeRevision(curRev)
   const r2 = normalizeRevision(candRev)
@@ -340,19 +340,34 @@ export function selectCandidateRelease(
   entry: CatalogEntry,
   channel: ReleaseChannel,
   pinnedVersion?: string,
+  receipt?: InstallReceipt,
 ): ReleaseAssetInfo | undefined {
-  if (pinnedVersion) {
-    const matches = entry.releases.filter((r) => r.version === pinnedVersion)
-    if (matches.length === 0) return undefined
-    return matches.reduce((best, r) =>
+  const select = (releases: ReleaseAssetInfo[]) => {
+    const eligible = releases.filter((r) =>
+      pinnedVersion ? r.version === pinnedVersion : channel === 'prerelease' || !r.prerelease,
+    )
+    if (eligible.length === 0) return undefined
+    return eligible.reduce((best, r) =>
       comparePackageVersion(best.version, best.revision, r.version, r.revision) < 0 ? r : best,
     )
   }
-  const eligible = entry.releases.filter((r) => channel === 'prerelease' || !r.prerelease)
-  if (eligible.length === 0) return undefined
-  return eligible.reduce((best, r) =>
-    comparePackageVersion(best.version, best.revision, r.version, r.revision) < 0 ? r : best,
-  )
+  const sourceReleases = getCandidateSourceReleases(entry, receipt)
+  return (sourceReleases && select(sourceReleases)) ?? select(entry.releases)
+}
+
+export function getCandidateSourceReleases(entry: CatalogEntry, receipt?: InstallReceipt) {
+  const pinnedSource = receipt && matchesInstalledReceipt(entry, receipt)
+    ? entry.allSources.find((source) => source.feedId === receipt.originFeedId && source.tier === receipt.originTier)
+    : undefined
+  return (pinnedSource ?? entry.allSources[0])?.releases
+}
+
+export function getReleasePreferences(snapshot: MarketSnapshot, packageId: string, receipt = snapshot.receipts[packageId]) {
+  const pref = snapshot.packagePrefs[packageId] ?? receipt
+  return {
+    channel: pref?.channel ?? snapshot.settings.defaultChannel,
+    pinnedVersion: pref?.pinnedVersion ?? '',
+  }
 }
 
 function satisfiesSimpleRange(version: string, range?: string): boolean {
@@ -561,22 +576,11 @@ export function findCatalogMatchForLocal(
     }
     return undefined
   }
-  // Component without GakuPlugin_Query: allow filename candidate match ONLY (never origin proof)
+  // Disabled plugins and companion DLLs can lack a runtime ID. A unique entry DLL identifies the catalog candidate.
   if (lp.dllFilename) {
     const dllLower = lp.dllFilename.toLowerCase()
-    const compMatches = catalog.filter(
-      (c) => c.kind === 'component' && Boolean(c.entryDll) && c.entryDll.toLowerCase() === dllLower,
-    )
-    if (compMatches.length > 0) {
-      const rank: Record<string, number> = {
-        official: 0,
-        curated: 1,
-        'custom-feed': 2,
-        'github-discovered': 3,
-        'local-manual': 4,
-      }
-      return [...compMatches].sort((a, b) => (rank[a.primaryTier] ?? 9) - (rank[b.primaryTier] ?? 9))[0]
-    }
+    const matches = catalog.filter((c) => c.entryDll?.toLowerCase() === dllLower)
+    if (matches.length === 1) return matches[0]
   }
   return undefined
 }
@@ -591,6 +595,23 @@ export interface CatalogEntryLocalMatch {
   installedRevision?: number | null
 }
 
+export function resolvePackageAction(
+  local: Omit<CatalogEntryLocalMatch, 'receipt' | 'localPlugin'>,
+  candidate: ReleaseAssetInfo | undefined,
+  allowDowngrade = false,
+) {
+  if (!candidate) return undefined
+  if (local.hasConflictingInstall) return 'replaceBtn'
+  if (!local.isSameRepoInstalled && !local.isUnmanagedLocalMatch) return 'installBtn'
+
+  const order = comparePackageVersion(
+    local.installedVersion, local.installedRevision, candidate.version, candidate.revision,
+  )
+  if (order > 0) return allowDowngrade ? 'downgradeBtn' : undefined
+  if (order < 0) return local.isUnmanagedLocalMatch ? 'takeoverUpdateBtn' : 'updateBtn'
+  return local.isUnmanagedLocalMatch ? 'takeoverBtn' : undefined
+}
+
 export function findLocalMatchForCatalogEntry(
   entry: CatalogEntry,
   snapshot: MarketSnapshot,
@@ -600,36 +621,30 @@ export function findLocalMatchForCatalogEntry(
 
   if (entry.id === 'gakuloader.core') {
     const sameRepo = !receipt || matchesInstalledReceipt(entry, receipt)
+    const version = snapshot.host.loaderVersion || receipt?.version || ''
     return {
       receipt,
       isSameRepoInstalled: sameRepo,
       isUnmanagedLocalMatch: false,
       hasConflictingInstall: Boolean(receipt && !matchesInstalledReceipt(entry, receipt)),
-      installedVersion: snapshot.host.loaderVersion,
-      installedRevision:
-        receipt?.version === snapshot.host.loaderVersion ? receipt?.revision : undefined,
+      installedVersion: version,
+      installedRevision: receipt?.version === version ? receipt.revision : undefined,
     }
   }
 
   if (receipt) {
-    const matchedReceiptLp = snapshot.localPlugins.find(
-      (lp) =>
-        (lp.pluginId && lp.pluginId === entry.id) ||
-        (entry.entryDll && lp.dllFilename.toLowerCase() === entry.entryDll.toLowerCase()),
-    )
+    const matchedReceiptLp = snapshot.localPlugins.find((lp) => lp.pluginId === entry.id) ??
+      snapshot.localPlugins.find((lp) => entry.entryDll && lp.dllFilename.toLowerCase() === entry.entryDll.toLowerCase())
     const sameRepo = matchesInstalledReceipt(entry, receipt)
+    const installedVersion = matchedReceiptLp?.version || matchedReceiptLp?.peFileVersion || receipt.version
     return {
       receipt,
       localPlugin: matchedReceiptLp,
       isSameRepoInstalled: sameRepo,
       isUnmanagedLocalMatch: false,
       hasConflictingInstall: !sameRepo,
-      installedVersion: matchedReceiptLp?.version || receipt.version,
-      installedRevision:
-        matchedReceiptLp?.revision ??
-        (!matchedReceiptLp?.version || matchedReceiptLp.version === receipt.version
-          ? receipt.revision
-          : undefined),
+      installedVersion,
+      installedRevision: matchedReceiptLp?.revision ?? (installedVersion === receipt.version ? receipt.revision : undefined),
     }
   }
 
@@ -643,9 +658,7 @@ export function findLocalMatchForCatalogEntry(
     }
     if (
       (lp.pluginId && lp.pluginId === entry.id) ||
-      (entry.kind === 'component' &&
-        entry.entryDll &&
-        lp.dllFilename.toLowerCase() === entry.entryDll.toLowerCase())
+      (entry.entryDll && lp.dllFilename.toLowerCase() === entry.entryDll.toLowerCase())
     ) {
       conflictLocal = lp
     }

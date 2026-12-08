@@ -112,6 +112,7 @@ export interface CatalogEntry {
   distributionChannel: DistributionChannel
   reviewStatus: ReviewStatus
   hasRelease: boolean
+  hasPublishedRelease?: boolean
   unreviewed: boolean
   resultCategory?: ResultCategory
   unconfirmedCompatibility?: boolean
@@ -313,6 +314,8 @@ export interface PlannedInstallStep {
   repoFullName?: string
   isDependency: boolean
   isUpdate: boolean
+  isDowngrade?: boolean
+  isReplacement?: boolean
   requiresCoreUpdater: boolean
 }
 

@@ -7,6 +7,7 @@ import {
   RiLoader4Fill,
   RiPlugFill,
   RiRefreshFill,
+  RiRestartLine,
   RiSettings3Fill,
   RiUploadCloud2Fill,
 } from '@remixicon/react'
@@ -19,7 +20,7 @@ import { InstalledView } from '@/components/InstalledView'
 import { SettingsView } from '@/components/SettingsView'
 import { cn } from '@/lib/utils'
 import { useMarketAppearanceEffect, useMarketTextInputBridge } from './hooks'
-import { resolveFallbackLanguage, t } from './i18n'
+import { resolveFallbackLanguage, t, tf } from './i18n'
 import { marketStore, useMarketStore } from './store'
 
 type TabId = 'discover' | 'installed' | 'settings'
@@ -73,6 +74,14 @@ export default function App() {
 
   const lang = snapshot.settings.language
   const pendingCount = snapshot.stagedOperations.length
+  const needsUpdater = snapshot.stagedOperations.some((op) => op.requiresCoreUpdater || op.kind === 'loader')
+  const missingUpdater = needsUpdater && !snapshot.host.updaterPresent
+  const applyOnExit = snapshot.host.updaterPresent && (needsUpdater || snapshot.host.updaterArmedOnExit)
+  const pendingInstructions = missingUpdater
+    ? 'pendingChangesUpdaterMissing'
+    : applyOnExit
+      ? 'pendingChangesAfterExit'
+      : 'pendingChangesAfterRestart'
 
   return (
     <TooltipProvider delayDuration={150}>
@@ -136,6 +145,25 @@ export default function App() {
           </Button>
         </nav>
       </header>
+
+      {pendingCount > 0 && (
+        <Alert
+          role="status"
+          variant={missingUpdater ? 'warning' : 'info'}
+          className="shrink-0 rounded-none border-x-0 border-t-0 px-5 py-2"
+          data-testid="restart-pending-notice"
+        >
+          {missingUpdater ? (
+            <RiErrorWarningFill aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+          ) : (
+            <RiRestartLine aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-primary" />
+          )}
+          <AlertDescription className="flex flex-wrap items-baseline gap-x-2 text-gaku-xs">
+            <span className="font-semibold">{tf(lang, 'pendingChangesCount', { count: pendingCount })}</span>
+            <span>{t(lang, pendingInstructions)}</span>
+          </AlertDescription>
+        </Alert>
+      )}
 
       {/* Main Content */}
       <main className="min-h-0 flex-1 overflow-y-auto px-5 py-4">

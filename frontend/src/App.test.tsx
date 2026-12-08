@@ -56,6 +56,7 @@ describe('GakuMarket UI', () => {
     expect(document.documentElement.dataset.gakuTheme).toBe('paper')
     expect(screen.getByTestId('unreviewed-warning-banner')).toHaveClass('text-foreground')
     expect(screen.getByTestId('tab-installed-pending-badge')).toHaveClass('text-foreground')
+    expect(screen.getByTestId('restart-pending-notice')).toHaveTextContent('重启游戏后生效。')
 
     const { container } = render(
       <>
@@ -67,6 +68,33 @@ describe('GakuMarket UI', () => {
     )
     expect(container.querySelector('[role="alert"]')).toHaveClass('text-foreground')
     expect(container.querySelector('span')).toHaveClass('text-foreground')
+  })
+
+  it.each([
+    [true, '正常退出游戏，等待更新完成后再启动。'],
+    [false, '安装 GakuUpdater 后，退出游戏以应用加载器更新。'],
+  ])('shows the next step for a staged Loader update (updater present: %s)', async (updaterPresent, instructions) => {
+    const initial = await mockBridge.request('state.get', {})
+    setMarketBridge(new MockMarketBridgeClient({
+      host: { ...initial.host, updaterPresent },
+      stagedOperations: [{
+        txId: 'tx-loader',
+        packageId: 'gakuloader.core',
+        kind: 'loader',
+        action: 'update',
+        targetVersion: '1.2.1',
+        requiresCoreUpdater: true,
+        fileCount: 2,
+      }],
+    }))
+
+    render(<App />)
+    const notice = await screen.findByTestId('restart-pending-notice')
+    expect(notice).toHaveTextContent('已暂存 1 项更改')
+    expect(notice).toHaveTextContent(instructions)
+    fireEvent.click(screen.getByTestId('tab-installed'))
+    expect(await screen.findByTestId('loader-core-card')).toHaveTextContent('待重启')
+    expect(notice).toBeVisible()
   })
 
   it('renders discover catalog with trust badges, withdrawn alert, and disabled no-release button', async () => {
@@ -204,6 +232,7 @@ describe('GakuMarket UI', () => {
             relationship: 'fork',
             authors: ['crested-ezios'],
           },
+          allSources: [],
           releases: [
             {
               version: '1.0.0',
@@ -243,6 +272,8 @@ describe('GakuMarket UI', () => {
     fireEvent.click(screen.getByTestId('confirm-replace-install-btn'))
     await waitFor(() => {
       expect(screen.getByTestId('tab-installed-pending-badge')).toHaveTextContent('1')
+      expect(screen.getByTestId('restart-pending-notice')).toHaveTextContent('重启游戏后生效。')
+      expect(screen.queryByTestId('action-notice')).not.toBeInTheDocument()
     })
   })
 
@@ -481,6 +512,10 @@ describe('GakuMarket UI', () => {
     expect(comparePackageVersion('0.2.0', undefined, '0.2.0', 1)).toBe(0)
     expect(comparePackageVersion('0.2.0', 0, '0.2.0', null)).toBe(0)
     expect(comparePackageVersion('0.2.0', 0, '0.2.0', undefined)).toBe(0)
+    expect(comparePackageVersion('0.2', 0, '0.2', 1)).toBe(0)
+    expect(comparePackageVersion('0.02.0', 0, '0.2.0', 1)).toBe(0)
+    expect(comparePackageVersion('development', 0, 'development', 1)).toBe(0)
+    expect(comparePackageVersion('1.0.0', 0, '4294967296.0.0', 1)).toBe(0)
     expect(
       hasPackageUpdate({
         sameOrigin: true,
@@ -552,6 +587,7 @@ describe('GakuMarket UI', () => {
       catalog: [
         {
           ...loaderEntry,
+          allSources: [],
           releases: [
             {
               ...loaderEntry.releases[0],
@@ -563,6 +599,7 @@ describe('GakuMarket UI', () => {
         },
         {
           ...motionEntry,
+          allSources: [],
           releases: [
             {
               ...motionEntry.releases[0],
@@ -619,6 +656,7 @@ describe('GakuMarket UI', () => {
     expect(screen.getByTestId('update-badge-gakuloader.core')).toBeInTheDocument()
     expect(screen.getByTestId('card-version-gakuloader.core')).toHaveTextContent('v1.3.0 (r1)')
     expect(screen.queryByTestId('update-badge-gaku.motion')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('install-btn-gaku.motion')).not.toBeInTheDocument()
 
     // InstalledView: Loader shows v1.3.0 (r0) -> v1.3.0 (r1); GakuMotion displays subVersion but has no update
     fireEvent.click(screen.getByTestId('tab-installed'))
@@ -631,6 +669,64 @@ describe('GakuMarket UI', () => {
     expect(screen.getByTestId('installed-plugins-list')).toHaveTextContent('v0.8.0 (hotfix1)')
     expect(screen.queryByTestId('installed-update-badge-gaku.motion')).not.toBeInTheDocument()
     expect(screen.queryByTestId('installed-update-btn-gaku.motion')).not.toBeInTheDocument()
+  })
+
+  it('suppresses equal and older releases, and labels an explicitly pinned older release as a downgrade', async () => {
+    const user = userEvent.setup()
+    const seed = await mockBridge.request('state.get', {})
+    const loader = seed.catalog.find((c) => c.id === 'gakuloader.core')!
+    const motion = seed.catalog.find((c) => c.id === 'gaku.motion')!
+    const receipt = seed.receipts[motion.id]
+    const stable = { ...motion.releases[0], version: '0.1.1', releaseTag: 'v0.1.1' }
+    const rc = { ...motion.releases[1], version: '0.2.0-rc.2', releaseTag: 'v0.2.0-rc.2' }
+    const newerRc = { ...rc, version: '0.2.0-rc.3', releaseTag: 'v0.2.0-rc.3' }
+    mockBridge = new MockMarketBridgeClient({
+      host: { ...seed.host, loaderVersion: loader.releases[0].version },
+      catalog: [loader, {
+        ...motion,
+        releases: [newerRc, stable],
+        allSources: [
+          { ...motion.allSources[0], releases: [newerRc, stable] },
+          { ...motion.allSources[1], feedId: receipt.originFeedId, releases: [rc, stable] },
+        ],
+      }],
+      receipts: { [motion.id]: { ...receipt, version: rc.version, channel: 'prerelease' } },
+      localPlugins: seed.localPlugins
+        .filter((lp) => lp.pluginId === motion.id)
+        .map((lp) => ({ ...lp, version: rc.version })),
+    })
+    setMarketBridge(mockBridge)
+    const requestSpy = vi.spyOn(mockBridge, 'request')
+    render(<App />)
+
+    await waitFor(() => expect(screen.getByTestId('card-version-gaku.motion')).toHaveTextContent('v0.2.0-rc.2'))
+    expect(screen.queryByTestId('install-btn-gaku.motion')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('install-btn-gakuloader.core')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('tab-installed'))
+    expect(screen.queryByTestId('stage-loader-update-btn')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('installed-update-btn-gaku.motion')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('tab-discover'))
+    fireEvent.click(screen.getByTestId('detail-btn-gaku.motion'))
+    expect(screen.getByTestId('detail-channel-select')).toHaveTextContent('预发布版')
+    expect(screen.queryByTestId('detail-install-btn')).not.toBeInTheDocument()
+
+    await user.click(screen.getByTestId('detail-channel-select'))
+    await user.click(await screen.findByRole('option', { name: '稳定版' }))
+    expect(screen.getByTestId('detail-version')).toHaveTextContent('v0.1.1')
+    expect(screen.getByTestId('detail-installed-version')).toHaveTextContent('v0.2.0-rc.2')
+    expect(screen.queryByTestId('detail-install-btn')).not.toBeInTheDocument()
+    expect(requestSpy).not.toHaveBeenCalledWith('package.planInstall', expect.anything())
+
+    await user.click(screen.getByTestId('detail-version-select'))
+    await user.click(await screen.findByRole('option', { name: 'v0.1.1' }))
+    const downgrade = screen.getByTestId('detail-install-btn')
+    expect(downgrade).toHaveTextContent('降级')
+    await user.click(downgrade)
+    expect(await screen.findByTestId('install-plan-panel')).toHaveTextContent('v0.1.1 (降级)')
+    expect(requestSpy).toHaveBeenCalledWith('package.planInstall', expect.objectContaining({
+      packageId: motion.id, version: '0.1.1', channel: 'stable',
+    }))
   })
 
   it('displays companion components distinctly in Discover, DetailModal, and InstalledView without enable switches', async () => {
@@ -710,6 +806,7 @@ describe('GakuMarket UI', () => {
             relationship: 'fork',
             authors: ['crested-ezios'],
           },
+          allSources: [],
           releases: [
             {
               ...motionEntry.releases[0],
@@ -1001,7 +1098,9 @@ describe('GakuMarket UI', () => {
     expect(screen.getByTestId('confirm-update-release-notes')).toHaveTextContent('Ed25519')
     fireEvent.click(screen.getByTestId('confirm-update-btn'))
     await waitFor(() => {
-      expect(requestSpy).toHaveBeenCalledWith('package.install', { packageId: 'gakuloader.core' })
+      expect(requestSpy).toHaveBeenCalledWith('package.install', expect.objectContaining({
+        packageId: 'gakuloader.core', repoFullName: 'Gaku-Mod-Tools/GakuLoader', channel: 'stable',
+      }))
     })
   })
 
@@ -1044,6 +1143,7 @@ describe('GakuMarket UI', () => {
     const bbCatalog = {
       ...baseSnap.catalog.find((c) => c.id === 'gaku.burst-bridge')!,
       entryDll: 'GakuBurstBridge.dll',
+      allSources: [],
       releases: [
         {
           version: '0.2.1',
@@ -1068,6 +1168,7 @@ describe('GakuMarket UI', () => {
       name: 'GakuVRify',
       entryDll: 'GakuVRify.dll',
       maintainers: ['crested-ezios'],
+      allSources: [],
       releases: [
         {
           version: '1.2.1+gaku.1',
@@ -1083,9 +1184,18 @@ describe('GakuMarket UI', () => {
         },
       ],
     }
+    const disabledEntry = {
+      ...vrCatalog,
+      id: 'gkms.re.host',
+      entryKey: 'gkms.re.host#crested-ezios/gakulocalifyrehost',
+      repoFullName: 'crested-ezios/GakuLocalifyReHost',
+      repositoryUrl: 'https://github.com/crested-ezios/GakuLocalifyReHost',
+      name: 'GakuLocalify RE Host',
+      entryDll: 'GakuLocalifyReHost.dll',
+    }
 
     mockBridge = new MockMarketBridgeClient({
-      catalog: [...baseSnap.catalog.filter((c) => c.id !== 'gaku.burst-bridge'), bbCatalog, vrCatalog],
+      catalog: [...baseSnap.catalog.filter((c) => c.id !== 'gaku.burst-bridge'), bbCatalog, vrCatalog, disabledEntry],
       receipts: {},
       localPlugins: [
         {
@@ -1122,6 +1232,21 @@ describe('GakuMarket UI', () => {
           hasImGuiPanel: false,
           statusReason: '',
         },
+        {
+          dllFilename: 'gakulocalifyREhost.dll',
+          pluginId: '',
+          name: '',
+          version: '',
+          versionSource: 'unknown',
+          subVersion: '',
+          loadState: 0,
+          configuredEnabled: false,
+          isSystemPlugin: false,
+          isAuxiliary: false,
+          hasWebPanel: false,
+          hasImGuiPanel: false,
+          statusReason: '',
+        },
       ],
     })
     setMarketBridge(mockBridge)
@@ -1131,18 +1256,24 @@ describe('GakuMarket UI', () => {
     await waitFor(() => {
       expect(screen.getByTestId('tab-installed')).toBeInTheDocument()
     })
+    expect(screen.getByTestId('local-installed-gkms.re.host')).toBeInTheDocument()
+    expect(screen.getByTestId('install-btn-gkms.re.host')).toHaveTextContent(/^接管$/)
     fireEvent.click(screen.getByTestId('tab-installed'))
     await waitFor(() => {
       expect(screen.getByTestId('installed-unmanaged-badge-gaku.vrify')).toHaveTextContent('未接管 · 来源已知')
       expect(screen.getByTestId('installed-unmanaged-badge-GakuBurstBridge.dll')).toHaveTextContent('未接管 · 来源未知')
     })
 
-    // Unmanaged plugin with candidate update opens detail plan WITHOUT auto-passing confirmReplace
-    expect(screen.getByTestId('installed-takeover-btn-gaku.vrify')).toHaveTextContent('接管并更新')
+    // A known newer package gets an update label. An unknown local revision only offers takeover.
+    expect(screen.getByTestId('installed-takeover-btn-GakuBurstBridge.dll')).toHaveTextContent('接管并更新')
+    expect(screen.getByTestId('installed-takeover-btn-gaku.vrify')).toHaveTextContent(/^接管$/)
+    expect(screen.queryByTestId('installed-update-badge-gaku.vrify')).not.toBeInTheDocument()
+    expect(screen.getByTestId('installed-takeover-btn-gakulocalifyREhost.dll')).toHaveTextContent(/^接管$/)
     expect(screen.getByTestId('installed-component-GakuBurstBridge.dll')).toHaveTextContent('PE 版本')
     fireEvent.click(screen.getByTestId('installed-takeover-btn-gaku.vrify'))
     await waitFor(() => {
       expect(screen.getByTestId('detail-modal')).toBeInTheDocument()
+      expect(screen.getByTestId('confirm-overwrite-alert')).toBeInTheDocument()
     })
     expect(spy).toHaveBeenCalledWith(
       'package.planInstall',
