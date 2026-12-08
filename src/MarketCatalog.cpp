@@ -3,6 +3,7 @@
 #include "MarketCrypto.hpp"
 #include "MarketSemVer.hpp"
 #include "MarketUtils.hpp"
+#include "MarketZip.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -3431,6 +3432,125 @@ bool SaveReceipt(const std::filesystem::path& dataRoot, const InstallReceipt& re
     }
     const auto path = dataRoot / L"receipts" / Utils::Utf8ToWide(receipt.packageId + ".json");
     return Utils::WriteTextAtomic(path, SerializeReceiptJsonText(receipt), outError);
+}
+
+namespace {
+
+bool BundlePathIsRegular(const std::filesystem::path& root, const std::filesystem::path& relative) {
+    if (root.empty() || Utils::IsReparsePoint(root)) return false;
+    auto current = root;
+    for (const auto& part : relative) {
+        current /= part;
+        if (Utils::IsReparsePoint(current)) return false;
+    }
+    std::error_code ec;
+    return std::filesystem::is_regular_file(current, ec);
+}
+
+bool BundleOriginIsValid(const InstallReceipt& receipt) {
+    const bool isSystem = receipt.packageId == "gakuloader.core" || receipt.packageId == "gaku.market";
+    if (receipt.originTier != (isSystem ? TrustTier::Official : TrustTier::Curated) ||
+        receipt.originFeedId != (isSystem ? "official" : "curated") ||
+        receipt.originUrl != (isSystem ? kOfficialFeedUrl : kCuratedFeedUrl)) return false;
+    const auto repo = ExtractRepoSpecFromUrl(receipt.repositoryUrl);
+    if (isSystem) {
+        const auto expected = receipt.packageId == "gakuloader.core" ? "Gaku-Mod-Tools/GakuLoader" : "Gaku-Mod-Tools/GakuMarket";
+        if (repo.host != "github.com" || !Utils::IEqualsAscii(repo.fullName, expected)) return false;
+    }
+    return (repo.host == "github.com" || repo.host == "gitee.com") && !repo.fullName.empty() &&
+        receipt.repositoryUrl.starts_with("https://") && Utils::IEqualsAscii(repo.fullName, receipt.repoFullName);
+}
+
+bool VerifyBundleFiles(const json& files, const std::filesystem::path& localRoot,
+    const std::filesystem::path& gameRoot, const std::unordered_set<std::string>& alreadyOwned,
+    InstallReceipt& receipt) {
+    if (!files.is_object() || files.empty() || files.size() > 200) return false;
+    const bool loader = receipt.kind == "loader";
+    if (loader ? receipt.packageId != "gakuloader.core" : !Utils::IsValidDllFilenameOnly(receipt.entryDll)) return false;
+    std::unordered_set<std::string> verifiedPaths;
+    const std::string entry = loader ? "game-root/version.dll" : Utils::ToLowerAscii("plugins/" + receipt.entryDll);
+    const auto stem = receipt.entryDll.substr(0, receipt.entryDll.size() >= 4 ? receipt.entryDll.size() - 4 : 0);
+    receipt.ownedFiles.clear();
+    for (const auto& [name, expected] : files.items()) {
+        std::string root, relative, error;
+        if (!expected.is_string() || !Zip::MapArchivePathToTarget(receipt.kind, name, root, relative, error)) return false;
+        if (!loader) {
+            const bool auxiliary = std::any_of(receipt.auxiliaryDlls.begin(), receipt.auxiliaryDlls.end(),
+                [&](const auto& item) { return Utils::IsValidDllFilenameOnly(item) && Utils::IEqualsAscii(relative, item); });
+            if (!Utils::IEqualsAscii(relative, receipt.entryDll) && !auxiliary &&
+                !Utils::StartsWithAsciiIgnoreCase(relative, stem + "/") &&
+                !Utils::StartsWithAsciiIgnoreCase(relative, stem + ".UI/")) return false;
+        }
+        const std::string lower = Utils::ToLowerAscii(root + "/" + relative);
+        if (alreadyOwned.contains(lower) || !verifiedPaths.insert(lower).second) return false;
+        const auto base = root == "game-root" ? gameRoot : root == "local-root" ? localRoot : localRoot / L"plugins";
+        const std::filesystem::path rel(Utils::Utf8ToWide(relative));
+        if (!BundlePathIsRegular(base, rel)) return false;
+        std::error_code ec;
+        const auto size = std::filesystem::file_size(base / rel, ec);
+        if (ec || size > 128ull * 1024 * 1024) return false;
+        std::string digest;
+        if (!Crypto::ComputeFileSha256Hex(base / rel, digest, error) ||
+            !Utils::IEqualsAscii(digest, expected.get_ref<const std::string&>())) return false;
+        receipt.ownedFiles.push_back(root + "/" + relative);
+    }
+    return verifiedPaths.contains(entry) && std::all_of(receipt.auxiliaryDlls.begin(), receipt.auxiliaryDlls.end(),
+        [&](const auto& item) { return verifiedPaths.contains(Utils::ToLowerAscii("plugins/" + item)); });
+}
+
+bool SaveNewBundleReceipt(const std::filesystem::path& dataRoot, const InstallReceipt& receipt) {
+    const auto dir = dataRoot / L"receipts";
+    const auto name = Utils::Utf8ToWide(receipt.packageId + ".json");
+    const auto target = dir / name;
+    const auto temporary = dir / (name + L".bundle-" + std::to_wstring(GetCurrentProcessId()));
+    if (Utils::IsReparsePoint(dataRoot) || Utils::IsReparsePoint(dir)) return false;
+    std::error_code ec;
+    if (std::filesystem::exists(target, ec) || ec || Utils::IsReparsePoint(target)) return false;
+    if (Utils::IsReparsePoint(temporary) || Utils::IsReparsePoint(temporary.wstring() + L".tmp")) return false;
+    std::string error;
+    if (!Utils::WriteTextAtomic(temporary, SerializeReceiptJsonText(receipt), error)) return false;
+    if (MoveFileExW(temporary.c_str(), target.c_str(), MOVEFILE_WRITE_THROUGH)) return true;
+    std::filesystem::remove(temporary, ec);
+    return false;
+}
+
+} // namespace
+
+void AdoptBundledPackages(const std::filesystem::path& localRoot, const std::filesystem::path& gameRoot,
+    const std::filesystem::path& dataRoot, std::map<std::string, InstallReceipt>& receipts) {
+    if (localRoot.empty() || dataRoot.empty()) return;
+    const std::filesystem::path manifest = L"docs/All-in-One/market-bundle.json";
+    if (!BundlePathIsRegular(localRoot, manifest)) return;
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(localRoot / manifest, ec);
+    if (ec || size > 256 * 1024) return;
+    std::string text, error;
+    if (!Utils::ReadTextFile(localRoot / manifest, text, error)) return;
+    const auto doc = json::parse(text, nullptr, false);
+    if (!doc.is_object() || !doc.contains("schema") || doc["schema"] != "gaku.market.bundle/1" ||
+        !doc.contains("packages") || !doc["packages"].is_array() || doc["packages"].size() > 32) return;
+
+    std::unordered_set<std::string> existingIds, alreadyOwned;
+    for (const auto& [id, receipt] : receipts) {
+        existingIds.insert(Utils::ToLowerAscii(id));
+        for (const auto& path : receipt.ownedFiles) alreadyOwned.insert(Utils::ToLowerAscii(path));
+    }
+    for (const auto& package : doc["packages"]) {
+        if (!package.is_object() || !package.contains("receipt") || !package.contains("files")) continue;
+        InstallReceipt receipt;
+        if (!ParseReceiptJsonText(package["receipt"].dump(), receipt, error) ||
+            !Utils::IsValidPluginId(receipt.packageId) || existingIds.contains(receipt.packageId) ||
+            !BundleOriginIsValid(receipt) || receipt.version.empty() || receipt.releaseTag.empty() ||
+            receipt.assetName.empty() || !VerifyBundleFiles(package["files"], localRoot, gameRoot, alreadyOwned, receipt)) continue;
+        receipt.schema = "gakuloader-receipt/1";
+        receipt.installedAtUtc = Utils::CurrentUtcIso8601();
+        receipt.pinnedVersion.clear();
+        receipt.autoStaged = false;
+        if (!SaveNewBundleReceipt(dataRoot, receipt)) continue;
+        for (const auto& path : receipt.ownedFiles) alreadyOwned.insert(Utils::ToLowerAscii(path));
+        existingIds.insert(receipt.packageId);
+        receipts.emplace(receipt.packageId, std::move(receipt));
+    }
 }
 
 std::vector<AutoStageHistoryEntry> LoadAutoStageHistory(const std::filesystem::path& dataRoot) {

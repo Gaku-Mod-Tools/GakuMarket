@@ -272,10 +272,27 @@ Bridge::Bridge(Network::IHttpTransport& transport, HostHooks hooks, bool syncWor
     std::lock_guard<std::mutex> lock(stateMutex_);
     Catalog::LoadConfig(hooks_.dataRoot, config_);
     receipts_ = Catalog::LoadAllReceipts(hooks_.dataRoot);
+    const auto hostInfo = hooks_.getHostBuildInfo ? hooks_.getHostBuildInfo() : HostBuildSnapshot{};
+    Catalog::AdoptBundledPackages(hooks_.localRoot, Utils::Utf8ToWide(hostInfo.gameRoot), hooks_.dataRoot, receipts_);
     autoStageHistory_ = Catalog::LoadAutoStageHistory(hooks_.dataRoot);
 
     Catalog::CachedCatalogSnapshot cached;
-    if (Catalog::LoadCatalogCache(hooks_.dataRoot, cached) && !cached.entries.empty()) {
+    Catalog::CachedCatalogSnapshot bundled;
+    const auto bundleCatalog = hooks_.localRoot / L"plugins/GakuMarket";
+    const bool hasUserCatalog = Catalog::LoadCatalogCache(hooks_.dataRoot, cached) && !cached.entries.empty();
+    if (!hooks_.localRoot.empty() && Catalog::LoadCatalogCache(bundleCatalog, bundled)) {
+        if (!hasUserCatalog) {
+            cached = std::move(bundled);
+        } else {
+            for (auto& entry : bundled.entries) {
+                if (std::none_of(cached.entries.begin(), cached.entries.end(),
+                    [&](const auto& existing) { return existing.entryKey == entry.entryKey; })) {
+                    cached.entries.push_back(std::move(entry));
+                }
+            }
+        }
+    }
+    if (!cached.entries.empty()) {
         catalog_ = std::move(cached.entries);
         snapshotGeneratedAtUtc_ = std::move(cached.snapshotGeneratedAtUtc);
         snapshotStale_ = cached.snapshotStale;

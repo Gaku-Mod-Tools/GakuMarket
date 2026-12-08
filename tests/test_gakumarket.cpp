@@ -2609,7 +2609,8 @@ void TestCrossRepoRegistryNormalizationAndDiagnostics() {
     CHECK(curManifests.count("gaku.burst-bridge") == 1);
     CHECK(curManifests["gaku.burst-bridge"].kind == "component");
     CHECK(curManifests.count("gaku.vrify") == 0);
-    CHECK(curManifests.count("gakumas.localify") == 0);
+    CHECK(curManifests.count("gakumas.localify") == 1);
+    CHECK(curManifests["gakumas.localify"].repositoryUrl == "https://gitee.com/Abstergo_Ezios/gkms-localify-dmm");
 
     std::unordered_map<std::string, CompatibilityInfo> compatMap;
     CHECK(ParseCompatibilityJsonText(compatJson, compatMap, err));
@@ -3089,9 +3090,104 @@ An unofficial VR mod for Gakuen IDOLM@STER.
     CHECK(vrLenient.localizedNames.empty());
 }
 
+static void TestBundleAdmissionAndOverlay() {
+    namespace fs = std::filesystem;
+    using namespace GakuMarket;
+    const auto root = fs::temp_directory_path() / (L"gaku-bundle-receipts-" + std::to_wstring(GetCurrentProcessId()));
+    const auto local = root / L"GakuLoader";
+    const auto data = local / L"PluginData/gaku.market";
+    std::string error;
+    auto hash = [](const std::string& text) {
+        return Crypto::ComputeSha256Hex(reinterpret_cast<const uint8_t*>(text.data()), text.size());
+    };
+    auto package = [&](const char* id, const char* dll, const char* expected) {
+        const auto repo = std::string("author/") + id;
+        const auto filename = std::string("GakuLoader/plugins/") + dll;
+        return nlohmann::json{
+            {"receipt", {{"packageId", id}, {"kind", "plugin"}, {"version", "0.1.0"},
+                {"releaseTag", "v0.1.0"}, {"assetName", "package.zip"}, {"entryDll", dll},
+                {"repoFullName", repo}, {"repositoryUrl", "https://github.com/" + repo},
+                {"originTier", "curated"}, {"originFeedId", "curated"}, {"originUrl", Catalog::kCuratedFeedUrl}}},
+            {"files", {{filename, hash(expected)}}}
+        };
+    };
+    for (const auto* dll : {"Fresh.dll", "Pinned.dll", "Changed.dll", "Invalid.dll"}) {
+        CHECK(Utils::WriteTextAtomic(local / "plugins" / dll, "installed bytes", error));
+    }
+    const auto document = nlohmann::json{
+        {"schema", "gaku.market.bundle/1"}, {"packages", nlohmann::json::array({
+            package("gaku.fresh", "Fresh.dll", "installed bytes"),
+            package("gaku.pinned", "Pinned.dll", "installed bytes"),
+            package("gaku.changed", "Changed.dll", "old bytes"),
+            package("gaku.invalid", "Invalid.dll", "installed bytes")})}
+    };
+    CHECK(Utils::WriteTextAtomic(local / L"docs/All-in-One/market-bundle.json", document.dump(), error));
+    const std::string pinned = R"({"schema":"gakuloader-receipt/1","packageId":"gaku.pinned","version":"0.0.9","originTier":"custom-feed","originFeedId":"my-fork","originUrl":"https://custom.example/feed.json","repoFullName":"fork/pinned","repositoryUrl":"https://github.com/fork/pinned","pinnedVersion":"0.0.9","ownedFiles":["plugins/Pinned.dll"]})";
+    CHECK(Utils::WriteTextAtomic(data / L"receipts/gaku.pinned.json", pinned, error));
+    CHECK(Utils::WriteTextAtomic(data / L"receipts/gaku.invalid.json", "{invalid", error));
+    auto receipts = Catalog::LoadAllReceipts(data);
+    Catalog::AdoptBundledPackages(local, root, data, receipts);
+    CHECK(receipts.size() == 2);
+    CHECK(receipts.at("gaku.pinned").originFeedId == "my-fork");
+    CHECK(receipts.at("gaku.pinned").pinnedVersion == "0.0.9");
+    CHECK(receipts.at("gaku.fresh").ownedFiles == std::vector<std::string>{"plugins/Fresh.dll"});
+    CHECK(!Catalog::CheckOriginPinning(receipts.at("gaku.fresh"), TrustTier::Curated, "curated",
+        Catalog::kCuratedFeedUrl, "author/gaku.fresh").requiresUserConfirmation);
+    std::string preserved;
+    CHECK(Utils::ReadTextFile(data / L"receipts/gaku.pinned.json", preserved, error) && preserved == pinned);
+    CHECK(Utils::ReadTextFile(data / L"receipts/gaku.invalid.json", preserved, error) && preserved == "{invalid");
+    CHECK(Utils::ReadTextFile(data / L"receipts/gaku.fresh.json", preserved, error));
+    const auto original = preserved;
+    Catalog::AdoptBundledPackages(local, root, data, receipts);
+    CHECK(Utils::ReadTextFile(data / L"receipts/gaku.fresh.json", preserved, error) && preserved == original);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+static int ExportBundleCatalog(const std::filesystem::path& input, const std::filesystem::path& output,
+    const std::filesystem::path& previousCache) {
+    using namespace GakuMarket;
+    MockHttpTransport transport;
+    std::string error;
+    const std::pair<const char*, const char*> feeds[] = {
+        {Catalog::kOfficialFeedUrl, "official.json"}, {Catalog::kCuratedFeedUrl, "curated.json"},
+        {Catalog::kTaggedSnapshotUrl, "tagged.json"}, {Catalog::kWithdrawnFeedUrl, "withdrawn.json"},
+        {Catalog::kCompatibilityFeedUrl, "compatibility.json"}
+    };
+    for (const auto& [url, file] : feeds) {
+        std::string text;
+        if (!Utils::ReadTextFile(input / file, text, error)) {
+            std::cerr << error << '\n';
+            return 1;
+        }
+        transport.routes[url] = {200, std::move(text), ""};
+    }
+    MarketConfig config;
+    auto result = Catalog::RefreshCatalogFromNetwork(transport, config, output, false, true);
+    if (result.snapshotGeneratedAtUtc.empty() || result.entries.empty()) return 1;
+    Catalog::CachedCatalogSnapshot older;
+    if (Catalog::LoadCatalogCache(previousCache, older)) {
+        for (auto& entry : older.entries) {
+            if (entry.primaryFeedId == "mod-directory" && std::none_of(result.entries.begin(), result.entries.end(),
+                [&](const auto& current) { return current.entryKey == entry.entryKey; })) {
+                result.entries.push_back(std::move(entry));
+            }
+        }
+    }
+    std::cout << "Bundled " << result.entries.size() << " catalog entries from snapshot "
+              << result.snapshotGeneratedAtUtc << '\n';
+    if (Catalog::SaveCatalogCache(output,
+        {std::move(result.entries), result.snapshotGeneratedAtUtc, result.snapshotStale, result.usedLiveGithubScan}, error)) return 0;
+    std::cerr << error << '\n';
+    return 1;
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 5 && std::string_view(argv[1]) == "--export-bundle-catalog") {
+        return ExportBundleCatalog(argv[2], argv[3], argv[4]);
+    }
     RUN_TEST(TestSemVer);
     RUN_TEST(TestCryptoSha256AndSumsParsing);
     RUN_TEST(TestMirrorRoutingAndPatNonLeak);
@@ -3115,6 +3211,7 @@ int main() {
     RUN_TEST(TestGakuRevisionDerivationAndGiteeProvider);
     RUN_TEST(TestUnmanagedOriginAndLoaderArchiveDocs);
     RUN_TEST(TestSummaryPriorityIconsAndClassification);
+    RUN_TEST(TestBundleAdmissionAndOverlay);
 
     std::cout << "GakuMarket native tests: " << g_passed << " passed, " << g_failed << " failed.\n";
     return g_failed == 0 ? 0 : 1;

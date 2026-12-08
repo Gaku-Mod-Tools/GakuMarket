@@ -195,6 +195,8 @@ bool ParseReceiptJsonText(const std::string& jsonText, InstallReceipt& outReceip
 std::string SerializeReceiptJsonText(const InstallReceipt& receipt);
 
 std::map<std::string, InstallReceipt> LoadAllReceipts(const std::filesystem::path& dataRoot);
+void AdoptBundledPackages(const std::filesystem::path& localRoot, const std::filesystem::path& gameRoot,
+    const std::filesystem::path& dataRoot, std::map<std::string, InstallReceipt>& receipts);
 bool SaveReceipt(const std::filesystem::path& dataRoot, const InstallReceipt& receipt, std::string& outError);
 
 std::vector<AutoStageHistoryEntry> LoadAutoStageHistory(const std::filesystem::path& dataRoot);
