@@ -187,7 +187,7 @@ export function DiscoverView({ snapshot }: { snapshot: MarketSnapshot }) {
       )}
 
       {/* Catalog Grid */}
-      <div className="grid gap-3 md:grid-cols-2">
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,22rem),1fr))] gap-3">
         {filtered.map((entry: CatalogEntry) => {
           const entryKey = getEntryKey(entry)
           const hasDupId = (idCounts.get(entry.id) ?? 0) > 1
@@ -228,11 +228,11 @@ export function DiscoverView({ snapshot }: { snapshot: MarketSnapshot }) {
               key={entryKey}
               data-testid={`catalog-card-${testIdSuffix}`}
               data-entry-key={entryKey}
-              className="flex flex-col justify-between p-4"
+              className="flex min-w-0 max-w-[32rem] flex-col justify-between p-4"
             >
               <div>
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex min-w-0 flex-1 items-start gap-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex min-w-[min(100%,9rem)] flex-1 items-start gap-3">
                     <PluginIcon
                       entry={entry}
                       isDarkTheme={isDarkTheme}
@@ -266,7 +266,7 @@ export function DiscoverView({ snapshot }: { snapshot: MarketSnapshot }) {
                     </div>
                   </div>
 
-                  <div className="flex shrink-0 items-center gap-1.5">
+                  <div className="ml-auto flex shrink-0 items-center gap-1.5">
                     <Button
                       type="button"
                       variant="outline"
