@@ -1,3 +1,5 @@
+**简体中文** | [English](USER_GUIDE.en.md) | [日本語](USER_GUIDE.ja.md)
+
 # GakuMarket 使用指南
 
 ## 1. 安装准备
@@ -148,3 +150,5 @@ flowchart LR
    - 处理：根据报错提示的文件列表，先卸载占用该文件的插件或手动移除冲突文件后重试。
 5. **需要确认上次更新是否成功应用或回滚**
    - 处理：检查 `GakuLoader/Staging/last-apply-result.json` 与 `GakuLoader/Logs/gakuloader.log` 中的 `appliedCount`、`failedCount`、`deferredCount` 字段。
+
+[文档索引](README.md) · [返回项目首页](../README.md)

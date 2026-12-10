@@ -19,9 +19,9 @@
 
 **GakuMarket** (`id: "gaku.market"`, `GAKU_PLUGIN_ROLE_SYSTEM`) is the official system plugin for [GakuLoader](https://github.com/Gaku-Mod-Tools/GakuLoader). It handles plugin discovery, installation, updates, uninstallation, and archive verification inside *Gakuen Idolmaster* (PC DMM).
 
-[User Guide](docs/USER_GUIDE.md) · [Compatibility Guide](docs/PLUGIN_COMPATIBILITY.md) · [Security Architecture](docs/SECURITY_AND_ARCHITECTURE.md) · [Developer Reference](docs/DEVELOPMENT_AND_RPC.md) · [Docs Index](docs/README.md)
+[User Guide](docs/USER_GUIDE.en.md) · [Compatibility Guide](docs/PLUGIN_COMPATIBILITY.md) · [Security Architecture](docs/SECURITY_AND_ARCHITECTURE.md) · [Developer Reference](docs/DEVELOPMENT_AND_RPC.md) · [Docs Index](docs/README.en.md)
 
-*(Detailed guides under `docs/` are maintained in Simplified Chinese.)*
+*(Developer and security specifications under `docs/` remain in Simplified Chinese.)*
 
 ---
 

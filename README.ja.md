@@ -19,9 +19,9 @@
 
 **GakuMarket**（`id: "gaku.market"`、`GAKU_PLUGIN_ROLE_SYSTEM`）は [GakuLoader](https://github.com/Gaku-Mod-Tools/GakuLoader) の公式システムプラグインです。PC（DMM 版）『学園アイドルマスター』内でプラグインの検索・インストール・更新・アンインストールおよび整合性検証を行います。
 
-[ユーザーガイド](docs/USER_GUIDE.md) · [プラグイン互換ガイド](docs/PLUGIN_COMPATIBILITY.md) · [セキュリティアーキテクチャ](docs/SECURITY_AND_ARCHITECTURE.md) · [開発リファレンス](docs/DEVELOPMENT_AND_RPC.md) · [ドキュメント一覧](docs/README.md)
+[ユーザーガイド](docs/USER_GUIDE.ja.md) · [プラグイン互換ガイド](docs/PLUGIN_COMPATIBILITY.md) · [セキュリティアーキテクチャ](docs/SECURITY_AND_ARCHITECTURE.md) · [開発リファレンス](docs/DEVELOPMENT_AND_RPC.md) · [ドキュメント一覧](docs/README.ja.md)
 
-*（`docs/` 配下の詳細ドキュメントは簡体字中国語でメンテナンスされています。）*
+*（`docs/` 配下の開発者向け・セキュリティ仕様ドキュメントは簡体字中国語でメンテナンスされています。）*
 
 ---
 

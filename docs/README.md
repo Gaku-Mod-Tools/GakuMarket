@@ -1,3 +1,5 @@
+**简体中文** | [English](README.en.md) | [日本語](README.ja.md)
+
 # GakuMarket 文档索引
 
 | 文档 | 适用对象 | 内容范围 |
@@ -12,3 +14,5 @@
 - [GakuLoader 文档](https://github.com/Gaku-Mod-Tools/GakuLoader/tree/main/docs)：宿主配置、目录约定（`ROOT_LAYOUT.md`、`PLUGIN_PATHS.md`）与插件 ABI（`PLUGIN_DEVELOPMENT.md`）
 - [GakuLoader-Registry](https://github.com/Gaku-Mod-Tools/GakuLoader-Registry)：`official.json`、`curated.json`、`compatibility.json`、`withdrawn.json` 与本地校验脚本
 - [GakuAutoTools](https://github.com/crested-ezios/GakuAutoTools)：在游戏外通过 `gaku_market_rpc` 调用 GakuMarket
+
+[返回项目首页](../README.md)
