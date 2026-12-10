@@ -11,6 +11,12 @@
     "en": "Official GakuLoader plugin marketplace and atomic self-update manager.",
     "ja": "GakuLoader 公式プラグインマーケットおよびアトミック自動更新管理プラグイン。"
   },
+  "localizedReadmes": {
+    "zh-CN": "README.md",
+    "en": "README.en.md",
+    "ja": "README.ja.md",
+    "default": "README.md"
+  },
   "authors": [
     "crested-ezios"
   ],
@@ -26,6 +32,8 @@
     "system-plugin",
     "gakuloader-plugin"
   ],
+  "icon": "assets/gakumarket-icon-light.svg",
+  "iconDark": "assets/gakumarket-icon-dark.svg",
   "links": {
     "repository": "https://github.com/Gaku-Mod-Tools/GakuMarket",
     "issues": "https://github.com/Gaku-Mod-Tools/GakuMarket/issues",

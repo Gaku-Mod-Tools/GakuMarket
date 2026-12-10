@@ -3729,7 +3729,9 @@ std::vector<std::pair<PluginManifest, ProvenanceSource>> BuildOfficialSeedItems(
         market.localizedSummaries["en"] = "Official GakuLoader plugin marketplace and atomic self-update manager.";
         market.localizedSummaries["ja"] = "GakuLoader 公式プラグインマーケットおよびアトミック自動更新管理プラグイン。";
         market.localizedReadmes = {
-            {"en", "README.md"},
+            {"zh-CN", "README.md"},
+            {"en", "README.en.md"},
+            {"ja", "README.ja.md"},
             {"default", "README.md"},
         };
         market.authors = {"crested-ezios"};
@@ -3737,6 +3739,8 @@ std::vector<std::pair<PluginManifest, ProvenanceSource>> BuildOfficialSeedItems(
         market.license = "MIT";
         market.categories = {"system", "management"};
         market.tags = {"marketplace", "updater", "system-plugin"};
+        market.icon = "assets/gakumarket-icon-light.svg";
+        market.iconDark = "assets/gakumarket-icon-dark.svg";
         market.repositoryUrl = "https://github.com/Gaku-Mod-Tools/GakuMarket";
         market.issuesUrl = "https://github.com/Gaku-Mod-Tools/GakuMarket/issues";
         market.minLoaderVersion = ">=1.2.0";
